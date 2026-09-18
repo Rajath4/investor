@@ -1,0 +1,72 @@
+# Maximum Delta
+
+A local-first Indian equity portfolio research and decision-support application, built from `MAXIMUM_DELTA_BUILD_SPEC.md`. Next.js + FastAPI + local PostgreSQL.
+
+**This repository is a runnable initial implementation, not a completed or validated investment strategy.** It records actual capital, imports sourced data, discovers candidates, runs evidence-linked research, compares cash and securities, proposes manual trades, and keeps an immutable decision journal. No return is promised. No order is placed by this application.
+
+## Start locally
+
+Requires Python 3.11+, Node 22.12+ (or a supported newer Node), npm and Docker.
+
+```sh
+cp .env.example .env
+make setup
+docker compose up -d database
+make migrate
+make dev
+```
+
+Open **http://localhost:3000**. API reference: **http://localhost:8000/docs**.
+
+The database port, API and frontend bind only to localhost. Keep one API process: the scheduler runs in that process. Close `make dev` to stop the app; the database remains running. `docker compose stop database` stops PostgreSQL without deleting data.
+
+## First use
+
+1. In **Portfolio**, record your actual opening contribution. ₹3,00,000 is the configurable suggested amount; it is never silently treated as deposited money.
+2. In **Data & settings**, import the security master, actual price histories, fundamentals, documents and evidence. [Data format](docs/data-sources.md).
+3. Record actual historical trades, dividends, contributions, withdrawals, fees and splits with their true dates. Buys and sells use quantity × execution price; do not enter purchase notional as a contribution.
+4. Set `GROWW_ACCESS_TOKEN` in `.env`, restart the API, then use **Sync portfolio**. Differences are reported; holdings and contributions are never invented to make balances match. Record missing transactions and sync again.
+5. Use **Refresh market data** for incremental Groww daily history. The scheduler also refreshes configured Groww data every 12 hours while the API runs.
+6. Optionally configure `AI_PROVIDERS` and the named provider key. Include current model prices; [routing details](docs/model-routing.md). Select a security and run **Research candidate**.
+7. **Run review**. Inspect proposed trades, sources, costs, taxes and uncertainty. Approve or reject in **Portfolio**. Approval records your response; you execute any trades manually in Groww, record the executions, and reconcile again.
+8. Review decisions, backtests and stored-source answers in the dashboard. The default portfolio review interval is weekly; imported material events trigger targeted research.
+
+Without data or credentials, the UI works with an honest empty state. Allocation is blocked when essential information is missing. No mock financial data is inserted into the real database. Synthetic fixtures exist only inside automated tests and their temporary databases.
+
+## What is implemented
+
+- Append-only, source-versioned PostgreSQL records with database mutation guards.
+- Dynamic cash and FIFO lot accounting, contributions/withdrawals, realized and unrealized P&L, dividends, fees and splits.
+- Point-in-time imports, cached Groww daily history, read-only broker reconciliation.
+- Price/fundamental features and twelve distinct discovery rules; missing inputs never become invented signals.
+- Structured evidence, document text chunking, 13 research roles including independent bull/bear prompts, provider fallback and durable cost reservations.
+- Historical scenario distributions, conservative cash-inclusive allocation, integer shares, liquidity limits, estimated FIFO taxes, switching costs and incumbent advantage.
+- Immutable decisions, human responses, scheduled reviews, event research, outcome capture, baseline shadow comparisons and descriptive attribution.
+- Next-open walk-forward baseline backtests, publication-time filtering and future-revision tests.
+- TWRR where flow-boundary prices exist, XIRR, flow-adjusted drawdown and annualized growth when meaningful.
+- Eight working dashboard sections, data import, security research, chat retrieval and system health.
+
+## Important implementation boundaries
+
+The full specification is considerably broader than this initial build. [Implementation status](docs/implementation-status.md) maps all requirements and explicitly lists the remaining work. In particular: forecasts are uncalibrated historical baselines; the allocator uses a conservative covariance proxy; baseline backtests do not model tax; research chat is retrieval-based; direct PDF extraction, licensed company feeds, complete strategy validation and native Anthropic/Google adapters are not implemented. Do not interpret a populated UI as evidence of investment alpha.
+
+Tax and cost settings are estimates, not a tax return or broker fee schedule. The default tax model conservatively assumes no remaining LTCG allowance. ETFs with different tax treatment must not use equity defaults without an appropriate model. See [allocation](docs/allocation.md).
+
+## Commands
+
+```sh
+make test
+cd apps/web && npm run build
+cd apps/web && npx playwright install chromium && npm run test:e2e
+# Run from repository root:
+.venv/bin/python -m maximum_delta.cli import --file /absolute/path/to/records.json
+.venv/bin/python -m maximum_delta.cli research --symbol NSE:SYMBOL
+.venv/bin/python -m maximum_delta.cli backtest --start 2021-01-01T00:00:00+00:00 --end 2025-12-31T23:59:59+00:00
+make review
+```
+
+`make research` and `make backtest` accept `ARGS`, e.g. `make research ARGS='--symbol NSE:SYMBOL'`. Tests use isolated SQLite databases; optional PostgreSQL checks can run against the local container. `requirements.lock` and the frontend package lock capture installed versions.
+
+## Documentation
+
+[Architecture](docs/architecture.md) · [Local setup](docs/local-setup.md) · [Data sources](docs/data-sources.md) · [Database](docs/database.md) · [Portfolio](docs/portfolio-model.md) · [Features](docs/features.md) · [Hunters](docs/hunters.md) · [Research agents](docs/agents.md) · [Model routing](docs/model-routing.md) · [Backtesting](docs/backtesting.md) · [Allocation](docs/allocation.md) · [Decision journal](docs/decision-journal.md) · [Testing](docs/testing.md) · [Troubleshooting](docs/troubleshooting.md).
