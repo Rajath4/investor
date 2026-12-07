@@ -11,3 +11,5 @@ data/*
 playwright-report/
 test-results/
 .DS_Store
+
+apps/web/.next-e2e/

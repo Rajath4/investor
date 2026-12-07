@@ -37,25 +37,53 @@ class GrowwBroker:
         return response["holdings"]
 
     def get_positions(self):
-        response = self.client.get_positions_for_user()
+        response = self.client.get_positions_for_user(timeout=10)
         if "positions" not in response:
             raise ValueError("Groww position response is incomplete")
         return response["positions"]
 
     def get_orders(self):
-        return self.client.get_order_list(segment="CASH")
+        orders = []
+        seen = set()
+        for segment in ("CASH", "FNO"):
+            for page in range(100):
+                response = self.client.get_order_list(
+                    segment=segment, page=page, page_size=25, timeout=10
+                )
+                if not isinstance(response, dict) or not isinstance(
+                    response.get("order_list"), list
+                ):
+                    raise ValueError("Groww order response is incomplete")
+                batch = response["order_list"]
+                for order in batch:
+                    identity = order.get("groww_order_id")
+                    if not identity or identity in seen:
+                        raise ValueError(
+                            "Groww order pagination is incomplete or duplicated"
+                        )
+                    seen.add(identity)
+                orders.extend(batch)
+                if len(batch) < 25:
+                    break
+            else:
+                raise ValueError("Groww order pagination exceeded its safety limit")
+        return orders
 
     def get_available_cash(self):
-        response = self.client.get_available_margin_details()
+        response = self.client.get_available_margin_details(timeout=10)
         # Never count collateral or leverage as entrusted cash.
-        cash = float(response["clear_cash"])
+        clear = float(response["clear_cash"])
+        available = float(response["equity_margin_details"]["cnc_balance_available"])
+        if not all(math.isfinite(value) and value >= 0 for value in (clear, available)):
+            raise ValueError("Invalid broker cash or delivery buying power")
+        cash = min(clear, available)
         if not math.isfinite(cash) or cash < 0:
             raise ValueError("Negative broker cash; resolve margin obligations first")
         return cash
 
     def get_quote(self, symbol, exchange="NSE"):
         return self.client.get_quote(
-            exchange=exchange, segment="CASH", trading_symbol=symbol
+            exchange=exchange, segment="CASH", trading_symbol=symbol, timeout=10
         )
 
     def get_historical_data(self, symbol, exchange, start, end):
@@ -66,6 +94,7 @@ class GrowwBroker:
             start_time=start,
             end_time=end,
             candle_interval="1day",
+            timeout=20,
         )
 
 
@@ -73,17 +102,31 @@ def reconcile(session, broker):
     # Fetch everything before persisting. An incomplete fetch never replaces known state.
     holdings = broker.get_holdings()
     positions = broker.get_positions()
+    orders = broker.get_orders()
     cash = broker.get_available_cash()
     if (
         not isinstance(holdings, list)
         or not isinstance(positions, list)
+        or not isinstance(orders, list)
         or not math.isfinite(cash)
         or cash < 0
     ):
         raise ValueError("Invalid broker snapshot")
     for item in holdings:
-        for field in ("quantity", "average_price"):
-            value = float(item[field])
+        for field in (
+            "quantity",
+            "average_price",
+            "pledge_quantity",
+            "demat_locked_quantity",
+            "groww_locked_quantity",
+            "repledge_quantity",
+            "t1_quantity",
+        ):
+            value = float(
+                item[field]
+                if field in ("quantity", "average_price")
+                else item.get(field, 0)
+            )
             if not math.isfinite(value) or value < 0:
                 raise ValueError("Invalid broker holding " + field)
     for position in positions:
@@ -97,7 +140,29 @@ def reconcile(session, broker):
     canonical = {r["data"]["isin"]: r["key"] for r in records(session, "instrument")}
     normalized = []
     issues = []
+    terminal = {"REJECTED", "FAILED", "CANCELLED", "COMPLETED", "EXECUTED"}
+    for order in orders:
+        if not isinstance(order, dict):
+            raise ValueError("Invalid broker order")
+        if order.get("order_status") not in terminal:
+            issues.append(
+                "Broker has pending or unsettled orders; resolve them before allocation"
+            )
+            break
     for holding in holdings:
+        if any(
+            float(holding.get(field, 0)) > 0
+            for field in (
+                "pledge_quantity",
+                "demat_locked_quantity",
+                "groww_locked_quantity",
+                "repledge_quantity",
+                "t1_quantity",
+            )
+        ):
+            issues.append(
+                f"{holding['trading_symbol']}: locked, pledged or unsettled holdings require reconciliation"
+            )
         key = canonical.get(holding["isin"])
         if not key:
             issues.append(f"Import security master for ISIN {holding['isin']}")
@@ -137,6 +202,7 @@ def reconcile(session, broker):
             holdings=normalized,
             cash=cash,
             positions=positions,
+            orders=orders,
             issues=issues,
             reconciled=not issues,
             synchronized_at=stamp(),

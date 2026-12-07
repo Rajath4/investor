@@ -18,6 +18,7 @@ export type Candidate = {
   symbol: string;
   company_name: string;
   sector: string;
+  market_cap?: number | null;
   stale: boolean;
   eligible: boolean;
   evidence_count: number;

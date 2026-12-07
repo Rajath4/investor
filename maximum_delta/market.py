@@ -28,6 +28,12 @@ def finite(value):
 
 
 def ingest(session, rows):
+    # A caller may catch validation errors (e.g. a data refresh). Never retain half a batch.
+    with session.begin_nested():
+        return _ingest(session, rows)
+
+
+def _ingest(session, rows):
     lock_portfolio(session)
     if not rows or len(rows) > 20000:
         raise ValueError("Import must contain between 1 and 20000 records")
@@ -139,6 +145,7 @@ def ingest(session, rows):
             if (
                 field not in data
                 or not isinstance(data[field], (int, float))
+                or isinstance(data[field], bool)
                 or data[field] < 0
                 or (field == "ratio" and data[field] == 0)
             ):

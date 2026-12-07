@@ -8,6 +8,8 @@ One local Next.js frontend proxies `/api/*` to a synchronous FastAPI service. Po
 | `portfolio.py`, `performance.py` | Decimal cash ledger, FIFO lots, valuation, flow-adjusted returns |
 | `market.py`, `data_refresh.py`, `broker.py` | Input validation, cache, incremental read-only Groww fetch |
 | `quant.py` | Features, hunters, historical scenarios and descriptive regimes |
+| `documents.py`, `feeds.py`, `readiness.py` | Company extraction/search, scheduled source imports and secret-free setup checks |
+| `model_protocols.py`, `thesis.py` | Native model request normalization and numeric thesis monitoring |
 | `research.py` | Evidence retrieval, typed model responses, routing, costs, living thesis revisions |
 | `allocation.py` | Cash-inclusive numerical allocation and estimated switching economics |
 | `backtesting.py`, `evaluation.py` | Walk-forward baselines and descriptive outcomes |

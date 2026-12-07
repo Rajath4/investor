@@ -33,3 +33,10 @@ Use **Data & settings → Import** or `POST /api/import` with `{"rows": [...]}`.
 | membership | Historical membership metadata; stored for provenance, not yet used to reconstruct complete index universes |
 
 One canonical instrument per ISIN prevents NSE/BSE duplicates. Raw execution prices are required for backtests with explicit corporate actions. Do not mix retrospectively adjusted prices with split/dividend cash credits or returns will be double counted. Missing source facts remain unavailable.
+
+
+## Documents and scheduled feeds
+
+Data & settings offers security entry and local PDF, UTF-8 text, Markdown and HTML uploads. Supply the real publication time and source reference. Extracted passages retain document/page/offset provenance; original bytes are kept under content-addressed names in `data/documents`. Repeated identical imports reuse records. Scanned PDFs without text require OCR; encrypted PDFs are rejected. Passage search is lexical relevance retrieval, not an embedding-based semantic model. Extraction does not promote text into verified financial claims.
+
+Configure `DATA_FEEDS` as a JSON array of objects with `name`, `url`, optional `api_key_env`, and `interval_hours` (at least one). Endpoints must return the same sourced rows schema accepted by `/api/import`, either a list or `{"rows": [...]}`. This supports licensed/user-owned security, fundamental, event, corporate-action and TRI feeds without inventing a public vendor entitlement. The scheduler imports due feeds independently of Groww; failed feeds retry after one hour. `POST /api/feeds-refresh` forces a refresh. Authentication uses the named key as a bearer token. Responses are bounded to 10 MB and entire invalid batches roll back.

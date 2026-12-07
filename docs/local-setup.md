@@ -16,3 +16,19 @@ For an explicitly selected lightweight local database, set `DATABASE_URL=sqlite:
 `REVIEW_FREQUENCY` supports daily, weekly, fortnightly, monthly (30-day interval), custom, auto. `REVIEW_HOURS` configures custom intervals. Scheduling requires a running API and awake computer; no cloud wakeup is installed. `SCHEDULER_ENABLED=false` disables it. Auto tightens review frequency to daily after new events.
 
 Do not paste credentials into chat or browser forms. Store `GROWW_ACCESS_TOKEN` and model keys in the local ignored `.env`. Restart after changing configuration.
+
+
+## First-use readiness
+
+Run `make doctor`, or open **Data & settings → Setup readiness**. This checks actual capital, security metadata, fresh liquid prices, evidence, broker reconciliation, provider keys/tier coverage and scheduling without exposing credentials or making paid model calls.
+
+1. Record actual capital and dated executions; do not treat the configured initial amount as a confirmed balance.
+2. Add securities using their canonical exchange/symbol and ISIN, with a real metadata source and publication time.
+3. Configure the Groww token locally and use **Sync Groww**. Resolve differences with actual transaction history; a configured token alone is not a verified connection.
+4. Refresh market history. Import sourced financial/evidence rows, company documents and any required TRI data; optionally configure structured feeds.
+5. Configure `AI_PROVIDERS` and each referenced key in the ignored `.env`. All three research tiers need an eligible provider. Prices and model IDs are supplied by you; examples do not assume current vendor prices.
+6. Restart the API after environment changes. Research a candidate, inspect source-linked bull/bear results, run a review, and approve/reject manually.
+7. On a security detail page, add explicit numeric thesis conditions. Breaches create targeted research events; missing/stale facts remain unknown.
+8. Keep the API running and the computer awake for monitoring. Use isolated browser tests to validate software without touching a live portfolio.
+
+A local authentication check on 19 September 2026 returned `GrowwAPIAuthenticationException` for the configured account token. Refresh it locally before using live synchronization. No replacement token is stored in documentation.

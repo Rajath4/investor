@@ -1,5 +1,4 @@
 from contextlib import asynccontextmanager
-from datetime import datetime
 import json
 import logging
 from typing import Literal
@@ -17,6 +16,8 @@ from maximum_delta.broker import GrowwBroker, reconcile
 from maximum_delta.research import research, chat
 from maximum_delta.service import dashboard, review, decision_response, tick
 from maximum_delta.backtesting import backtest
+
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -82,6 +83,7 @@ async def local_origin(request: Request, call_next):
             "http://127.0.0.1:3000",
             "http://localhost:8000",
             "http://127.0.0.1:8000",
+            settings.web_origin,
         )
     ):
         return JSONResponse(
@@ -126,25 +128,7 @@ class Transaction(StrictModel):
     ratio: float = Field(1, gt=0)
 
 
-class ImportRow(StrictModel):
-    kind: Literal[
-        "instrument",
-        "price",
-        "fundamental",
-        "document",
-        "evidence",
-        "event",
-        "benchmark",
-        "membership",
-        "corporate_action",
-    ]
-    key: str
-    data: dict
-    event_time: AwareDatetime
-    published_time: AwareDatetime
-    effective_time: AwareDatetime
-    source: str = Field(min_length=1)
-    revision: int = Field(1, ge=1)
+from maximum_delta.imports import ImportRow
 
 
 class Import(StrictModel):
@@ -166,33 +150,35 @@ class Backtest(StrictModel):
     initial: float = Field(300000, gt=0)
     lookback: int = Field(60, ge=2)
     frequency: int = Field(21, ge=1)
-    strategy: Literal["momentum", "equal_weight", "cash"] = "momentum"
+    strategy: str = Field("momentum", max_length=100)
     strict: bool = False
 
 
 @app.get("/api/dashboard")
-def get_dashboard(session=Depends(session_dependency)):
+def get_dashboard(session=Depends(session_dependency, scope="function")):
     return dashboard(session)
 
 
 @app.get("/api/portfolio")
-def get_portfolio(session=Depends(session_dependency)):
+def get_portfolio(session=Depends(session_dependency, scope="function")):
     return portfolio(session)
 
 
 @app.post("/api/transactions")
-def transaction(body: Transaction, session=Depends(session_dependency)):
+def transaction(
+    body: Transaction, session=Depends(session_dependency, scope="function")
+):
     return add_transaction(session, body.model_dump(mode="json"))
 
 
 @app.post("/api/import")
-def import_data(body: Import, session=Depends(session_dependency)):
+def import_data(body: Import, session=Depends(session_dependency, scope="function")):
     rows = ingest(session, [r.model_dump(mode="json") for r in body.rows])
     return {"imported": len(rows), "ids": [r["id"] for r in rows]}
 
 
 @app.post("/api/sync")
-def sync(session=Depends(session_dependency)):
+def sync(session=Depends(session_dependency, scope="function")):
     try:
         return reconcile(session, GrowwBroker())
     except Exception as exc:
@@ -206,58 +192,57 @@ def sync(session=Depends(session_dependency)):
 
 
 @app.post("/api/market/{symbol}")
-def fetch_market(symbol: str, body: Backtest, session=Depends(session_dependency)):
+def fetch_market(
+    symbol: str, body: Backtest, session=Depends(session_dependency, scope="function")
+):
     instrument = latest(session, "instrument", symbol)
     if not instrument:
         raise ValueError("Import instrument metadata first")
     broker = GrowwBroker()
     from zoneinfo import ZoneInfo
 
+    if body.start >= body.end:
+        raise ValueError("Market history start must be before end")
+    from maximum_delta.data_refresh import candle_rows
+
     result = broker.get_historical_data(
         instrument["data"]["symbol"],
         instrument["data"]["exchange"],
-        body.start.strftime("%Y-%m-%d %H:%M:%S"),
-        body.end.strftime("%Y-%m-%d %H:%M:%S"),
+        body.start.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M:%S"),
+        body.end.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M:%S"),
     )
-    rows = []
-    for candle in result.get("candles", []):
-        ts = datetime.fromisoformat(candle[0])
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
-        # A daily bar is not available until after the session close.
-        ts = ts.replace(hour=16, minute=0, second=0)
-        rows.append(
-            dict(
-                kind="price",
-                key=symbol,
-                event_time=stamp(ts),
-                published_time=stamp(ts),
-                effective_time=stamp(ts),
-                source="Groww historical candles",
-                data=dict(zip(("open", "high", "low", "close", "volume"), candle[1:6])),
-            )
-        )
+    rows = candle_rows(symbol, result)
     if not rows:
         raise ValueError("Groww returned no historical candles")
     return {"imported": len(ingest(session, rows))}
 
 
 @app.post("/api/review")
-def run_review(session=Depends(session_dependency)):
+def run_review(session=Depends(session_dependency, scope="function")):
     return review(session)
 
 
 @app.post("/api/decisions/{decision_id}/response")
-def respond(decision_id: str, body: Approval, session=Depends(session_dependency)):
+def respond(
+    decision_id: str,
+    body: Approval,
+    session=Depends(session_dependency, scope="function"),
+):
     return decision_response(session, decision_id, body.action, body.note)
 
 
 @app.get("/api/securities/{symbol}")
-def security(symbol: str, session=Depends(session_dependency)):
+def security(symbol: str, session=Depends(session_dependency, scope="function")):
+    from maximum_delta.corporate_actions import adjusted_history
+    from maximum_delta.market import fundamentals
+
     return {
         "instrument": latest(session, "instrument", symbol),
         "prices": history(session, symbol),
-        "features": features(history(session, symbol)),
+        "features": {
+            **fundamentals(records(session, "fundamental", symbol, cutoff=stamp())),
+            **features(adjusted_history(session, symbol)),
+        },
         **{
             kind: records(session, kind, symbol)
             for kind in (
@@ -266,6 +251,7 @@ def security(symbol: str, session=Depends(session_dependency)):
                 "evidence",
                 "research",
                 "thesis",
+                "thesis_rule",
                 "event",
             )
         },
@@ -273,48 +259,122 @@ def security(symbol: str, session=Depends(session_dependency)):
 
 
 @app.post("/api/research/{symbol}")
-def run_research(symbol: str, session=Depends(session_dependency)):
+def run_research(symbol: str, session=Depends(session_dependency, scope="function")):
     if not latest(session, "instrument", symbol):
         raise ValueError("Unknown security")
     return research(session, symbol)
 
 
 @app.post("/api/chat")
-def ask(body: Question, session=Depends(session_dependency)):
+def ask(body: Question, session=Depends(session_dependency, scope="function")):
     return chat(session, body.question)
 
 
 @app.post("/api/backtests")
-def run_backtest(body: Backtest, session=Depends(session_dependency)):
+def run_backtest(body: Backtest, session=Depends(session_dependency, scope="function")):
     return backtest(session, **body.model_dump())
 
 
 @app.get("/api/backtests")
-def get_backtests(session=Depends(session_dependency)):
+def get_backtests(session=Depends(session_dependency, scope="function")):
     return records(session, "backtest")[::-1]
 
 
 @app.get("/api/health")
-def health(session=Depends(session_dependency)):
+def health(session=Depends(session_dependency, scope="function")):
     return dashboard(session)["health"]
 
 
 @app.post("/api/market-refresh")
-def refresh_all_market(session=Depends(session_dependency)):
+def refresh_all_market(session=Depends(session_dependency, scope="function")):
     from maximum_delta.data_refresh import refresh_market
 
     return refresh_market(session)
 
 
 @app.get("/api/evaluation")
-def evaluation(session=Depends(session_dependency)):
+def evaluation(session=Depends(session_dependency, scope="function")):
     from maximum_delta.evaluation import calibration
 
     return calibration(session)
 
 
 @app.post("/api/shadows")
-def compare_shadows(body: Backtest, session=Depends(session_dependency)):
+def compare_shadows(
+    body: Backtest, session=Depends(session_dependency, scope="function")
+):
     from maximum_delta.evaluation import shadows
 
     return shadows(session, body.start, body.end, body.initial)
+
+
+@app.get("/api/readiness")
+def setup_readiness(session=Depends(session_dependency, scope="function")):
+    return dashboard(session)["health"]["readiness"]
+
+
+class DocumentUpload(StrictModel):
+    symbol: str = Field(min_length=1, max_length=100)
+    filename: str = Field(min_length=1, max_length=255)
+    content_base64: str = Field(min_length=1, max_length=26666672)
+    source: str = Field(min_length=1, max_length=4000)
+    published_time: AwareDatetime
+    title: str = Field("", max_length=300)
+
+
+@app.post("/api/documents")
+def upload_document(
+    body: DocumentUpload, session=Depends(session_dependency, scope="function")
+):
+    from maximum_delta.documents import import_document
+
+    return import_document(session, **body.model_dump())
+
+
+@app.get("/api/documents/search")
+def document_search(
+    query: str,
+    symbol: str | None = None,
+    session=Depends(session_dependency, scope="function"),
+):
+    from maximum_delta.documents import search_documents
+
+    return {"passages": search_documents(session, query, symbol)}
+
+
+class ThesisCondition(StrictModel):
+    label: str = Field(min_length=1, max_length=300)
+    feature: str = Field(pattern=r"^[a-z][a-z0-9_]{0,80}$")
+    operator: Literal["gt", "gte", "lt", "lte"]
+    threshold: float
+
+
+class ThesisRules(StrictModel):
+    rules: list[ThesisCondition] = Field(max_length=20)
+
+
+@app.post("/api/securities/{symbol}/thesis-rules")
+def save_thesis_rules(
+    symbol: str,
+    body: ThesisRules,
+    session=Depends(session_dependency, scope="function"),
+):
+    from maximum_delta.db import lock_portfolio
+
+    lock_portfolio(session)
+    if not latest(session, "instrument", symbol):
+        raise ValueError("Unknown security")
+    return append(
+        session,
+        "thesis_rule",
+        symbol,
+        body.model_dump(),
+        source="User-defined monitoring conditions",
+    )
+
+
+@app.post("/api/feeds-refresh")
+def refresh_source_feeds(session=Depends(session_dependency, scope="function")):
+    from maximum_delta.feeds import refresh_feeds
+
+    return refresh_feeds(session, force=True)

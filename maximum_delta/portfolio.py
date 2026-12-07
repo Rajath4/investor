@@ -126,14 +126,15 @@ def add_transaction(session, data):
     return append(session, "ledger", key, data, event_time=ts)
 
 
-def portfolio(session, cutoff=None):
+def portfolio(session, cutoff=None, strict=False):
     cutoff = cutoff or stamp()
-    events = records(session, "ledger", cutoff=cutoff)
+    events = records(session, "ledger", cutoff=cutoff, strict=strict)
     state = replay(events)
     missing = []
     market_times = []
     for h in state["holdings"]:
-        quote = latest(session, "price", h["symbol"], cutoff)
+        quotes = records(session, "price", h["symbol"], cutoff, strict)
+        quote = quotes[-1] if quotes else None
         p = quote["data"]["close"] if quote else None
         if p is not None:
             for event in events:

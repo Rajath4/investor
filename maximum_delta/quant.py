@@ -7,29 +7,15 @@ from .db import records, stamp
 from .market import features, fundamentals
 from .corporate_actions import adjusted_history
 
-HUNTERS = {
-    "Momentum": [("return_60d", 0.08, 1), ("above_ma60", 0.5, 1)],
-    "Earnings acceleration": [("eps_acceleration", 0.05, 1)],
-    "Growth": [("revenue_growth", 0.15, 1), ("eps_growth", 0.15, 1)],
-    "Quality": [("roe", 0.15, 1), ("cash_conversion", 0.8, 1)],
-    "Value": [("pe", 15, -1), ("fcf_yield", 0.05, 1)],
-    "Turnaround": [("pat_turned_positive", 0.5, 1), ("debt_change", 0, -1)],
-    "Catalyst": [("verified_catalyst", 0.5, 1)],
-    "Breakout": [("breakout", 0.5, 1), ("volume_expansion", 1.5, 1)],
-    "Long-term compounder": [
-        ("roe", 0.18, 1),
-        ("revenue_growth", 0.12, 1),
-        ("cash_conversion", 1, 1),
-    ],
-    "Asymmetric": [("revenue_acceleration", 0.1, 1), ("debt_equity", 0.5, -1)],
-    "Sector rotation": [("sector_relative_strength", 0.05, 1)],
-    "ETF opportunity": [("is_etf", 0.5, 1), ("return_60d", 0.05, 1)],
-}
+from .hunter_rules import HUNTERS
 
 
-def hunt(symbol, values, timestamp):
+def hunt(symbol, values, timestamp, enabled=None):
     results = []
+    selected = settings.enabled_hunters if enabled is None else enabled
     for name, rules in HUNTERS.items():
+        if selected is not None and name not in selected:
+            continue
         if all(
             values.get(k) is not None and values[k] * sign > threshold * sign
             for k, threshold, sign in rules
@@ -99,10 +85,10 @@ def estimate(rows, horizons=(5, 21, 63, 126, 252, 756, 1260), min_analogues=None
     return results
 
 
-def universe(session, cutoff=None):
+def universe(session, cutoff=None, strict=False):
     cutoff = stamp(cutoff)
     instruments = {}
-    for row in records(session, "instrument", cutoff=cutoff):
+    for row in records(session, "instrument", cutoff=cutoff, strict=strict):
         instruments[row["key"]] = row
     result = []
     for key, instrument in instruments.items():
@@ -111,18 +97,18 @@ def universe(session, cutoff=None):
             or instrument["data"]["listing_date"] > cutoff[:10]
         ):
             continue
-        rows = adjusted_history(session, key, cutoff)
+        rows = adjusted_history(session, key, cutoff, strict)
         if len(rows) < 2:
             continue
         values = {
-            **fundamentals(records(session, "fundamental", key, cutoff)),
+            **fundamentals(records(session, "fundamental", key, cutoff, strict)),
             **features(rows),
         }
         values["is_etf"] = instrument["data"]["instrument_type"] == "etf"
         fresh = datetime.fromisoformat(cutoff) - datetime.fromisoformat(
             rows[-1]["event_time"]
         ) <= timedelta(hours=settings.max_data_age_hours)
-        evidence = records(session, "evidence", key, cutoff)
+        evidence = records(session, "evidence", key, cutoff, strict)
         tradable = instrument["data"]["instrument_type"] == "equity" or (
             instrument["data"]["instrument_type"] == "etf"
             and instrument["data"].get("equity_tax_qualified") is True
@@ -199,7 +185,45 @@ def regime(candidates):
     if not trends:
         return {"label": "Unknown", "breadth": None, "coverage": 0}
     breadth = sum(trends) / len(trends)
+    fresh = [c for c in candidates if not c["stale"]]
+    vols = [
+        c["features"]["volatility"]
+        for c in fresh
+        if c["features"].get("volatility") is not None
+    ]
+    sectors = {}
+    for c in fresh:
+        ret = c["features"].get("return_60d")
+        if ret is not None and c["sector"] != "Unknown":
+            sectors.setdefault(c["sector"], []).append(ret)
+    leadership = [
+        {"sector": key, "return_60d": float(np.mean(values)), "coverage": len(values)}
+        for key, values in sectors.items()
+    ]
+    sizes = sorted(
+        [
+            c
+            for c in fresh
+            if c.get("market_cap") is not None
+            and c["features"].get("return_60d") is not None
+        ],
+        key=lambda c: c["market_cap"],
+    )
+    third = len(sizes) // 3
+    size_spread = (
+        float(
+            np.mean([c["features"]["return_60d"] for c in sizes[:third]])
+            - np.mean([c["features"]["return_60d"] for c in sizes[-third:]])
+        )
+        if third >= 2
+        else None
+    )
     return {
+        "median_volatility": float(np.median(vols)) if vols else None,
+        "sector_leadership": sorted(
+            leadership, key=lambda x: x["return_60d"], reverse=True
+        ),
+        "small_minus_large_return": size_spread,
         "label": "Positive breadth"
         if breadth > 0.6
         else "Negative breadth"

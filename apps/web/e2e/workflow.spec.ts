@@ -26,7 +26,7 @@ test("capital, blocked review, immutable journal, chat, empty opportunities", as
     .click();
   await expect(page.getByText("Evidence before opportunity")).toBeVisible();
   await page
-    .getByRole("button", { name: "Research chat AI", exact: true })
+    .getByRole("button", { name: "Research chat", exact: true })
     .click();
   await page.getByLabel("Research question").fill("Why are we holding cash?");
   await page.getByRole("button", { name: "Send question" }).click();
@@ -109,7 +109,15 @@ test("sourced import, opportunity, evidence, research and manual decision approv
   await expect(page.getByRole("status")).toContainText(
     "Portfolio review completed",
   );
+  await page
+    .getByRole("button", { name: "Decision journal", exact: true })
+    .click();
+  const journal = page.locator("[data-decision-id]");
+  const newest = await journal.first().getAttribute("data-decision-id");
+  await journal.last().click();
   await page.getByRole("button", { name: "Portfolio", exact: true }).click();
+  await expect(page.getByTestId("displayed-plan")).toContainText(newest!);
+
   await expect(
     page.getByText("Target portfolio & recommended actions"),
   ).toBeVisible();
@@ -123,4 +131,73 @@ test("sourced import, opportunity, evidence, research and manual decision approv
   const portfolio = await (await request.get("/api/portfolio")).json();
   expect(portfolio.holdings).toEqual([]);
   expect(portfolio.cash).toBe(300000);
+});
+
+test("setup readiness, company document extraction, search and thesis conditions", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await page
+    .getByRole("button", { name: "Data & settings", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Setup readiness" }),
+  ).toBeVisible();
+  await page.getByLabel("Canonical security symbol").fill("NSE:FIXTURE");
+  await page
+    .getByLabel("Document title", { exact: true })
+    .fill("Synthetic report");
+  await page
+    .getByLabel("Original source URL or reference", { exact: true })
+    .fill("https://example.invalid/fixture");
+  await page.getByLabel("Publication date and time").fill("2025-01-02T12:00");
+  await page.getByLabel("Document file", { exact: true }).setInputFiles({
+    name: "report.html",
+    mimeType: "text/html",
+    buffer: Buffer.from(
+      "<p>Synthetic covenant disclosure for the browser test.</p>",
+    ),
+  });
+  await page.getByRole("button", { name: "Extract & import document" }).click();
+  await expect(page.getByRole("status")).toContainText(
+    "Import document completed",
+  );
+  await page.getByLabel("Search document passages").fill("covenant");
+  await page.getByRole("button", { name: "Search passages" }).click();
+  await expect(page.locator("blockquote")).toContainText(
+    "Synthetic covenant disclosure",
+  );
+  const readiness = await (await request.get("/api/readiness")).json();
+  expect(readiness.ai_configured).toBe(false);
+  await page.screenshot({ path: "../../data/readiness-desktop.png" });
+  await page
+    .getByRole("button", { name: "Opportunities", exact: true })
+    .click();
+  await page
+    .getByText("Synthetic browser test fixture", { exact: true })
+    .click();
+  await page.getByLabel("Condition label").fill("Fixture drawdown");
+  await page.getByLabel("Feature name").fill("drawdown");
+  await page.getByLabel("Threshold", { exact: true }).fill("-0.2");
+  await page.getByLabel("Trigger when").selectOption("lt");
+  await page.getByRole("button", { name: "Add monitoring condition" }).click();
+  await expect(page.getByRole("status")).toContainText(
+    "Save thesis condition completed",
+  );
+  const security = await (
+    await request.get("/api/securities/NSE:FIXTURE")
+  ).json();
+  expect(security.thesis_rule.at(-1).data.rules[0].feature).toBe("drawdown");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page
+    .getByRole("button", { name: "Data & settings", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Setup readiness" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await page.screenshot({ path: "../../data/readiness-mobile.png" });
 });

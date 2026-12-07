@@ -124,7 +124,12 @@ def allocate(portfolio, candidates, evidence, date, config=settings):
     mu = np.array([s["conservative_return"] for _, s in eligible])
     # Empirical volatility penalty. Conservative shared-market covariance avoids assuming independence.
     sigma = np.array(
-        [c["features"].get("volatility") or 1 for c, _ in eligible]
+        [
+            c["features"]["volatility"]
+            if c["features"].get("volatility") is not None
+            else 1
+            for c, _ in eligible
+        ]
     ) * np.sqrt(21 / 252)
     cov = 0.5 * np.outer(sigma, sigma) + 0.5 * np.diag(sigma**2)
     covariance_model = "shared-market proxy"

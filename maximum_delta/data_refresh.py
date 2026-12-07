@@ -8,6 +8,40 @@ from .broker import GrowwBroker, reconcile
 from .config import settings
 
 
+def candle_rows(symbol, response, cutoff=None):
+    zone = ZoneInfo("Asia/Kolkata")
+    cutoff = cutoff or now()
+    if not isinstance(response, dict) or not isinstance(response.get("candles"), list):
+        raise ValueError("Incomplete candle response")
+    batch = []
+    for candle in response["candles"]:
+        if not isinstance(candle, (list, tuple)) or len(candle) < 6:
+            raise ValueError("Malformed daily candle")
+        value = candle[0]
+        if type(value) in (int, float):
+            ts = datetime.fromtimestamp(value, zone)
+        elif isinstance(value, str):
+            ts = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            ts = ts.replace(tzinfo=zone) if ts.tzinfo is None else ts.astimezone(zone)
+        else:
+            raise ValueError("Invalid daily candle timestamp")
+        ts = ts.replace(hour=16, minute=0, second=0, microsecond=0)
+        if ts > cutoff:
+            continue
+        batch.append(
+            dict(
+                kind="price",
+                key=symbol,
+                event_time=stamp(ts),
+                published_time=stamp(ts),
+                effective_time=stamp(ts),
+                source="Groww historical candles",
+                data=dict(zip(("open", "high", "low", "close", "volume"), candle[1:6])),
+            )
+        )
+    return batch
+
+
 def refresh_market(session, broker=None):
     broker = broker or GrowwBroker()
     instruments = {r["key"]: r for r in records(session, "instrument")}
@@ -37,32 +71,7 @@ def refresh_market(session, broker=None):
                     cursor.strftime("%Y-%m-%d %H:%M:%S"),
                     end.strftime("%Y-%m-%d %H:%M:%S"),
                 )
-                if "candles" not in response:
-                    raise ValueError("Incomplete candle response")
-                batch = []
-                for candle in response["candles"]:
-                    ts = datetime.fromisoformat(candle[0])
-                    if ts.tzinfo is None:
-                        ts = ts.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
-                    ts = ts.replace(hour=16, minute=0, second=0, microsecond=0)
-                    if ts > local_now:
-                        continue  # Never treat an unfinished daily candle as final.
-                    batch.append(
-                        dict(
-                            kind="price",
-                            key=symbol,
-                            event_time=stamp(ts),
-                            published_time=stamp(ts),
-                            effective_time=stamp(ts),
-                            source="Groww historical candles",
-                            data=dict(
-                                zip(
-                                    ("open", "high", "low", "close", "volume"),
-                                    candle[1:6],
-                                )
-                            ),
-                        )
-                    )
+                batch = candle_rows(symbol, response, local_now)
                 if batch:
                     imported += len(ingest(session, batch))
                 cursor = end
@@ -83,7 +92,7 @@ def scheduled_refresh(session):
         return
     prior = latest(session, "run", "market_refresh")
     if prior and now() - datetime.fromisoformat(prior["event_time"]) < timedelta(
-        hours=12
+        hours=1 if prior["data"].get("status") == "failed" else 12
     ):
         return
     broker = GrowwBroker()

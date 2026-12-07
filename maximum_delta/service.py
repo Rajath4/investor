@@ -21,6 +21,7 @@ INPUT_KINDS = (
     "corporate_action",
     "research",
     "thesis",
+    "thesis_rule",
     "broker_sync",
     "broker_failure",
 )
@@ -84,6 +85,9 @@ def review_blockers(session, state, candidates):
 
 def review(session, include_research=True):
     lock_portfolio(session)
+    from .thesis import ensure_owned_theses
+
+    ensure_owned_theses(session, portfolio(session))
     cutoff = stamp()
     state = portfolio(session, cutoff)
     candidates = universe(session, cutoff)
@@ -122,7 +126,12 @@ def review(session, include_research=True):
             "allocation_version": "conservative-v1",
             "config_hash": digest(
                 settings.model_dump(
-                    exclude={"groww_access_token", "ai_providers", "database_url"}
+                    exclude={
+                        "groww_access_token",
+                        "ai_providers",
+                        "database_url",
+                        "data_feeds",
+                    }
                 )
             ),
             "data_hash": input_hash(session, cutoff),
@@ -135,11 +144,37 @@ def review(session, include_research=True):
             for r in records(session, "model_usage", cutoff=cutoff)
         ),
         configuration=settings.model_dump(
-            exclude={"groww_access_token", "ai_providers", "database_url"}
+            exclude={"groww_access_token", "ai_providers", "database_url", "data_feeds"}
         ),
     )
+    result["research_mode"] = "ai_assisted" if settings.ai_providers else "quant_only"
     if not blockers:
-        result["allocation"] = allocate(state, candidates, evidence, now())
+        considered = candidates
+        if settings.ai_providers:
+            latest_research = {r["key"]: r for r in result["research"]}
+            covered = {
+                key
+                for key, r in latest_research.items()
+                if r["data"]["status"] == "complete"
+                and now() - datetime.fromisoformat(r["event_time"])
+                < timedelta(hours=168)
+            }
+            considered = [c for c in candidates if c["symbol"] in covered]
+            result["research_pending"] = [
+                c["symbol"]
+                for c in candidates
+                if c["eligible"] and c["symbol"] not in covered
+            ]
+        result["allocation"] = allocate(state, considered, evidence, now())
+        theses = {r["key"]: r for r in result["theses"]}
+        for trade in result["allocation"]["trades"]:
+            thesis = theses.get(trade["symbol"], {})
+            detail = thesis.get("data", {})
+            trade["thesis_id"] = thesis.get("id")
+            trade["primary_risk"] = next(iter(detail.get("risks", [])), None)
+            trade["primary_catalyst"] = next(iter(detail.get("catalysts", [])), None)
+            trade["bull_case"] = (detail.get("bull_case") or {}).get("claims", [])
+            trade["bear_case"] = (detail.get("bear_case") or {}).get("claims", [])
     record = append(session, "decision", "portfolio", result)
     append(
         session,
@@ -179,7 +214,7 @@ def decision_response(session, decision_id, action, note=""):
                 "Market, evidence or reconciliation inputs changed; run a fresh review"
             )
         current_config = settings.model_dump(
-            exclude={"groww_access_token", "ai_providers", "database_url"}
+            exclude={"groww_access_token", "ai_providers", "database_url", "data_feeds"}
         )
         if digest(current_config) != decision["data"]["reproducibility"]["config_hash"]:
             raise ValueError("Review configuration changed; run a fresh review")
@@ -259,7 +294,9 @@ def performance(session):
 
     result = calculate(session)
     result["outcomes"] = [r["data"] for r in records(session, "outcome")]
-    result["benchmarks"] = [r for r in records(session, "benchmark")][-1000:]
+    from .benchmarks import comparisons
+
+    result["benchmarks"] = comparisons(session, result["curve"])
     return result
 
 
@@ -271,7 +308,14 @@ def dashboard(session):
     runs = records(session, "run")
     sync = latest(session, "broker_sync")
     active_blockers = review_blockers(session, state, candidates)
+    from .readiness import readiness
+
+    setup = readiness(session, state, candidates, active_blockers)
+    from .thesis import evaluate_rules
+
+    thesis_checks = evaluate_rules(session, candidates)
     return dict(
+        thesis_checks=thesis_checks,
         portfolio=state,
         opportunities=candidates,
         regime=regime(candidates),
@@ -282,6 +326,11 @@ def dashboard(session):
             {"title": b, "severity": "warning"}
             for b in active_blockers
             + ([] if decision else ["Run your first portfolio review."])
+            + [
+                f"{r['symbol']}: {r['label']} ({r['status']})"
+                for r in thesis_checks
+                if r["status"] != "clear"
+            ]
         ],
         freshness={
             k: (latest(session, kind) or {}).get("event_time")
@@ -300,6 +349,7 @@ def dashboard(session):
         performance=performance(session),
         sync=sync,
         health={
+            "readiness": setup,
             "database": "connected",
             "broker": "configured" if settings.groww_access_token else "not configured",
             "ai_providers": [p["name"] for p in settings.ai_providers],
@@ -340,8 +390,14 @@ def tick(session):
     from .research import research
     from .data_refresh import scheduled_refresh
 
+    from .feeds import refresh_feeds
+
+    refresh_feeds(session)
     scheduled_refresh(session)
     lock_portfolio(session)
+    from .thesis import monitor
+
+    monitor(session, universe(session))
     handled = {r["key"] for r in records(session, "event_handled")}
     for event in records(session, "event", cutoff=stamp()):
         if event["id"] not in handled:

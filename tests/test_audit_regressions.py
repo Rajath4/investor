@@ -185,3 +185,211 @@ def test_zero_capital_review_is_blocked_not_server_error(session):
         dict(reference="zero", type="contribution", amount=0, timestamp=stamp()),
     )
     assert review(session)["data"]["status"] == "blocked"
+
+
+def test_backtest_applies_midnight_split_once(session):
+    from maximum_delta.backtesting import backtest
+
+    origin = seed(session, 80)
+    original = backtest(
+        session,
+        stamp(origin),
+        stamp(origin + timedelta(days=79)),
+        lookback=20,
+        frequency=200,
+    )["data"]
+    split_time = stamp(origin + timedelta(days=40, hours=-3))
+    for revision in (1, 2):
+        append(
+            session,
+            "corporate_action",
+            "TEST",
+            {"type": "split", "ratio": 2, "action_id": "split-fixture"},
+            event_time=split_time,
+            published_time=split_time,
+            effective_time=split_time,
+            revision=revision,
+        )
+    for row in records(session, "price", "TEST"):
+        if row["event_time"] >= split_time:
+            data = dict(row["data"])
+            for field in ("open", "high", "low", "close"):
+                data[field] /= 2
+            data["volume"] *= 2
+            append(
+                session,
+                "price",
+                "TEST",
+                data,
+                source="fixture split price",
+                event_time=row["event_time"],
+                published_time=row["event_time"],
+                effective_time=row["event_time"],
+                revision=2,
+            )
+    revised = backtest(
+        session,
+        stamp(origin),
+        stamp(origin + timedelta(days=79)),
+        lookback=20,
+        frequency=200,
+    )["data"]
+    assert [r["value"] for r in revised["curve"]] == pytest.approx(
+        [r["value"] for r in original["curve"]]
+    )
+    assert revised["metrics"]["total_return"] == pytest.approx(
+        original["metrics"]["total_return"]
+    )
+
+
+def test_backtest_reserves_tax_on_profitable_sales(session):
+    from maximum_delta.backtesting import backtest
+
+    origin = seed(session, 100)
+    # A decline from a prior peak triggers a sale while the lot still has a gain.
+    for row in records(session, "price", "TEST")[60:]:
+        data = {**row["data"], "open": 104, "close": 104, "high": 105, "low": 103}
+        append(
+            session,
+            "price",
+            "TEST",
+            data,
+            source="fixture downturn",
+            event_time=row["event_time"],
+            published_time=row["event_time"],
+            effective_time=row["event_time"],
+            revision=2,
+        )
+    r = backtest(
+        session,
+        stamp(origin),
+        stamp(origin + timedelta(days=99)),
+        lookback=20,
+        frequency=5,
+    )["data"]
+    assert r["metrics"]["tax_drag"] > 0
+    assert any(t["estimated_tax"] > 0 for t in r["trades"])
+
+
+def test_benchmark_comparison_requires_tri_and_matching_dates(session):
+    from maximum_delta.benchmarks import comparisons
+
+    curve = [
+        dict(date="2024-01-01T00:00:00+00:00", growth_index=1.0),
+        dict(date="2024-02-01T00:00:00+00:00", growth_index=1.2),
+    ]
+    for row, price in zip(curve, (100, 110)):
+        append(
+            session,
+            "benchmark",
+            "NIFTY50TRI",
+            {"close": price, "is_total_return": True},
+            event_time=row["date"],
+            published_time=row["date"],
+        )
+        append(
+            session,
+            "benchmark",
+            "PRICEONLY",
+            {"close": price},
+            event_time=row["date"],
+            published_time=row["date"],
+        )
+    results = {r["symbol"]: r for r in comparisons(session, curve)}
+    assert results["NIFTY50TRI"]["relative_return"] == pytest.approx(0.1)
+    assert results["PRICEONLY"]["status"] == "unavailable"
+
+
+def test_allocation_exit_is_limited_by_liquidity():
+    from maximum_delta.allocation import allocate
+
+    now = datetime.now(timezone.utc)
+    h = dict(
+        symbol="A",
+        quantity=1000,
+        market_value=100000,
+        lots=[dict(quantity=1000, price=100, date=stamp(now - timedelta(days=400)))],
+    )
+    candidate = dict(
+        symbol="A",
+        eligible=True,
+        hunters=[],
+        features=dict(price=100, volatility=0.2, average_traded_value=100000),
+        scenarios=[dict(horizon_days=21, status="available", conservative_return=-0.5)],
+    )
+    result = allocate(
+        dict(capital=100000, cash=0, holdings=[h]),
+        [candidate],
+        [dict(id="e", key="A", data={"reliability": 1})],
+        now,
+    )
+    assert result["trades"]
+    assert result["trades"][0]["quantity"] <= 10
+    assert sum(x["value"] for x in result["target"]) + result["cash"] + result[
+        "estimated_cost"
+    ] + result["estimated_tax"] == pytest.approx(100000)
+
+
+def test_import_batch_rolls_back_on_invalid_row(session):
+    from maximum_delta.market import ingest
+
+    ts = stamp()
+    valid = dict(
+        kind="benchmark",
+        key="A",
+        event_time=ts,
+        published_time=ts,
+        effective_time=ts,
+        source="test",
+        data=dict(open=10, high=11, low=9, close=10, volume=100),
+    )
+    with pytest.raises(ValueError):
+        ingest(session, [valid, {**valid, "data": {**valid["data"], "close": -1}}])
+    session.commit()
+    assert records(session, "benchmark") == []
+
+
+def test_pending_order_prevents_reconciled_snapshot(session):
+    from maximum_delta.broker import reconcile
+
+    class Broker:
+        def get_holdings(self):
+            return []
+
+        def get_positions(self):
+            return []
+
+        def get_available_cash(self):
+            return 0
+
+        def get_orders(self):
+            return [{"order_status": "TRIGGER_PENDING", "quantity": 100}]
+
+    result = reconcile(session, Broker())
+    assert not result["data"]["reconciled"]
+    assert any("pending" in issue for issue in result["data"]["issues"])
+
+
+def test_groww_orders_paginate_all_segments_and_cash_excludes_reserved():
+    from maximum_delta.broker import GrowwBroker
+
+    calls = []
+
+    class Client:
+        def get_order_list(self, **kw):
+            calls.append((kw["segment"], kw["page"]))
+            assert kw["timeout"] == 10
+            if kw["segment"] == "CASH" and kw["page"] == 0:
+                return {"order_list": [{"groww_order_id": str(i)} for i in range(25)]}
+            return {"order_list": []}
+
+        def get_available_margin_details(self, **kw):
+            return {
+                "clear_cash": 100,
+                "equity_margin_details": {"cnc_balance_available": 70},
+            }
+
+    broker = GrowwBroker(client=Client())
+    assert len(broker.get_orders()) == 25
+    assert calls == [("CASH", 0), ("CASH", 1), ("FNO", 0)]
+    assert broker.get_available_cash() == 70

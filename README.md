@@ -48,7 +48,7 @@ Without data or credentials, the UI works with an honest empty state. Allocation
 
 ## Important implementation boundaries
 
-The full specification is considerably broader than this initial build. [Implementation status](docs/implementation-status.md) maps all requirements and explicitly lists the remaining work. In particular: forecasts are uncalibrated historical baselines; the allocator uses a conservative covariance proxy; baseline backtests do not model tax; research chat is retrieval-based; direct PDF extraction, licensed company feeds, complete strategy validation and native Anthropic/Google adapters are not implemented. Do not interpret a populated UI as evidence of investment alpha.
+The full specification is considerably broader than this initial build. [Implementation status](docs/implementation-status.md) maps all requirements and explicitly lists the remaining work. In particular: forecasts are uncalibrated historical baselines; the allocator uses aligned empirical covariance when coverage is sufficient and a labeled proxy otherwise; baseline backtests reserve conservative FIFO equity-sale tax but do not model a complete taxpayer return; research chat is retrieval-based; complete statistical strategy validation, semantic document indexing, licensed feeds and real-world research quality remain dependent on configured sources and credentials. Do not interpret a populated UI as evidence of investment alpha.
 
 Tax and cost settings are estimates, not a tax return or broker fee schedule. The default tax model conservatively assumes no remaining LTCG allowance. ETFs with different tax treatment must not use equity defaults without an appropriate model. See [allocation](docs/allocation.md).
 
@@ -70,3 +70,10 @@ make review
 ## Documentation
 
 [Architecture](docs/architecture.md) · [Local setup](docs/local-setup.md) · [Data sources](docs/data-sources.md) · [Database](docs/database.md) · [Portfolio](docs/portfolio-model.md) · [Features](docs/features.md) · [Hunters](docs/hunters.md) · [Research agents](docs/agents.md) · [Model routing](docs/model-routing.md) · [Backtesting](docs/backtesting.md) · [Allocation](docs/allocation.md) · [Decision journal](docs/decision-journal.md) · [Testing](docs/testing.md) · [Troubleshooting](docs/troubleshooting.md).
+
+
+### Readiness and new workflows
+
+Run `make doctor` or open **Data & settings → Setup readiness**. Add security metadata, upload company documents, inspect missing inputs, and configure your real model/data providers. The app now supports native Anthropic/Gemini and compatible model APIs, optional per-tier routing, scheduled structured feeds, numeric thesis conditions, per-hunter/allocator backtests, seven shadow comparisons and confidence-bucket reports. See [local setup](docs/local-setup.md), [data sources](docs/data-sources.md) and [implementation status](docs/implementation-status.md).
+
+External credentials, account reconciliation and sufficient sourced history are required for live use. Software tests use isolated synthetic fixtures and mocked model responses; they do not establish profitable recommendations.

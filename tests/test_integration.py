@@ -104,11 +104,18 @@ def test_broker_adapter_fail_closed(session):
         def get_holdings_for_user(self, **kwargs):
             return {"holdings": []}
 
-        def get_positions_for_user(self):
+        def get_positions_for_user(self, **kwargs):
             return {"positions": []}
 
-        def get_available_margin_details(self):
-            return {"clear_cash": 100, "collateral_available": 999999}
+        def get_available_margin_details(self, **kwargs):
+            return {
+                "clear_cash": 100,
+                "collateral_available": 999999,
+                "equity_margin_details": {"cnc_balance_available": 100},
+            }
+
+        def get_order_list(self, **kwargs):
+            return {"order_list": []}
 
     result = reconcile(session, GrowwBroker(client=Client()))
     assert result["data"]["cash"] == 100

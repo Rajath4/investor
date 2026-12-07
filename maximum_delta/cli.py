@@ -10,7 +10,7 @@ from .market import ingest
 def main():
     parser = argparse.ArgumentParser(description="Maximum Delta local operations")
     parser.add_argument(
-        "command", choices=["migrate", "review", "research", "backtest", "import"]
+        "command", choices=["migrate", "review", "research", "backtest", "import", "doctor"]
     )
     parser.add_argument("--symbol")
     parser.add_argument("--file")
@@ -21,6 +21,9 @@ def main():
     with Session() as session:
         if args.command == "migrate":
             result = {"schema": "ready"}
+        elif args.command == "doctor":
+            from .service import dashboard
+            result = dashboard(session)["health"]["readiness"]
         elif args.command == "review":
             result = review(session)
         elif args.command == "research":

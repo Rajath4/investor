@@ -1,10 +1,15 @@
+import math
+
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", extra="ignore", allow_inf_nan=False
+    )
     database_url: str = "postgresql+psycopg://delta:delta@localhost:5432/maximum_delta"
+    web_origin: str = "http://localhost:3000"
     initial_capital: float = Field(300000, ge=0)
     review_frequency: str = "weekly"
     review_hours: int = Field(168, ge=1)
@@ -16,6 +21,9 @@ class Settings(BaseSettings):
     switch_hurdle: float = Field(0.02, ge=0)
     groww_access_token: str = ""
     ai_providers: list[dict] = []
+    data_feeds: list[dict] = []
+    enabled_agents: list[str] | None = None
+    enabled_hunters: list[str] | None = None
     review_research_limit: int = Field(3, ge=0, le=100)
     ai_daily_hard_limit: float = Field(2, ge=0)
     ai_monthly_soft_limit: float = Field(15, ge=0)
@@ -40,15 +48,92 @@ class Settings(BaseSettings):
             "input_per_million",
             "output_per_million",
         }
+        from .agent_roles import AGENTS
+        from .hunter_rules import HUNTERS
+
+        if self.enabled_hunters is not None and (
+            not set(self.enabled_hunters).issubset(HUNTERS)
+            or len(set(self.enabled_hunters)) != len(self.enabled_hunters)
+        ):
+            raise ValueError("Enabled hunters must be unique known hunter names")
+
+        if self.enabled_agents is not None:
+            if not self.enabled_agents or not set(self.enabled_agents).issubset(AGENTS):
+                raise ValueError("Enabled agents must name existing research roles")
+            if not {"Bull", "Bear"}.issubset(self.enabled_agents):
+                raise ValueError(
+                    "Bull and Bear are required for independent thesis challenge"
+                )
+            if len(set(self.enabled_agents)) != len(self.enabled_agents):
+                raise ValueError("Enabled agents must be unique")
+        feed_names = set()
+        for feed in self.data_feeds:
+            if (
+                not isinstance(feed.get("name"), str)
+                or not feed["name"].strip()
+                or len(feed["name"]) > 100
+                or feed["name"] in feed_names
+            ):
+                raise ValueError(
+                    "Data feeds require unique nonempty names of at most 100 characters"
+                )
+            feed_names.add(feed["name"])
+            if not isinstance(feed.get("url"), str) or not feed["url"].startswith(
+                ("http://", "https://")
+            ):
+                raise ValueError("Data feed requires an HTTP(S) URL")
+            interval = feed.get("interval_hours", 24)
+            if (
+                type(interval) not in (int, float)
+                or not math.isfinite(interval)
+                or interval < 1
+            ):
+                raise ValueError("Data feed interval must be at least one hour")
+            if "api_key_env" in feed and (
+                not isinstance(feed["api_key_env"], str) or not feed["api_key_env"]
+            ):
+                raise ValueError(
+                    "Data feed key environment name must be a nonempty string"
+                )
         for provider in self.ai_providers:
+            if provider.get("protocol", "compatible") not in (
+                "compatible",
+                "anthropic",
+                "gemini",
+            ):
+                raise ValueError("Unknown model provider protocol")
+            tiers = provider.get("tiers", [1, 2, 3])
+            if (
+                not isinstance(tiers, list)
+                or not tiers
+                or any(type(t) is not int or t not in (1, 2, 3) for t in tiers)
+            ):
+                raise ValueError("Provider tiers must be a list drawn from 1, 2, 3")
             if not required.issubset(provider):
                 raise ValueError(
                     "AI provider requires identity, endpoint, key environment name and explicit pricing"
                 )
+            for field in ("name", "base_url", "api_key_env", "model"):
+                if not isinstance(provider[field], str) or not provider[field].strip():
+                    raise ValueError(
+                        "AI provider identity and connection fields must be nonempty strings"
+                    )
             if not provider["base_url"].startswith(("http://", "https://")):
                 raise ValueError("AI provider endpoint must be HTTP(S)")
-            if min(provider["input_per_million"], provider["output_per_million"]) < 0:
-                raise ValueError("AI model prices cannot be negative")
+            for field in ("input_per_million", "output_per_million"):
+                value = provider[field]
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                    or value < 0
+                ):
+                    raise ValueError(
+                        "AI model prices must be finite nonnegative numbers"
+                    )
+            context_limit = provider.get("max_context", 32000)
+            if type(context_limit) is not int or context_limit <= 0:
+                raise ValueError("AI provider max_context must be a positive integer")
         return self
 
 

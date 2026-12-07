@@ -24,7 +24,6 @@ httptools==0.8.0
 httpx==0.28.1
 idna==3.20
 iniconfig==2.3.0
-# Editable Git install with no remote (maximum-delta==0.1.0)
 -e .
 multidict==6.8.0
 nats-py==2.16.0
@@ -43,6 +42,7 @@ pydantic-settings==2.15.0
 pydantic_core==2.46.5
 Pygments==2.21.0
 PyNaCl==1.6.2
+pypdf==6.19.0
 pytest==9.1.1
 pytest-asyncio==1.4.0
 python-dateutil==2.9.0.post0

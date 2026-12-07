@@ -1,47 +1,47 @@
 # Requirement map and implementation status
 
-Updated 2026-09-18. Source: `MAXIMUM_DELTA_BUILD_SPEC.md` §§1–63.
+Updated 2026-09-19. Source: `MAXIMUM_DELTA_BUILD_SPEC.md` §§1–63.
 
-**Status: runnable initial implementation; the complete Phase 1 specification is NOT yet complete.** The core local workflow and fail-closed paths run end-to-end. Advanced research quality, market coverage, statistical validation and several breadth requirements remain below. Missing features are not hidden behind fabricated output.
+**Status: expanded local workflow implemented and tested; live-use setup is blocked by credentials and source coverage. The full specification is not yet validated as complete.** Core workflows, documents, native model protocols, thesis rules, independent hunter/allocator simulations and seven shadow slots are implemented. Semantic document indexing, richer attribution and statistical investment validation remain. Missing features are not hidden behind fabricated output.
 
 | Specification | Status | Evidence / remaining work |
 | --- | --- | --- |
 | 1–3 Constitution and local scope | Core implemented | Dynamic capital, cash allowed, no fixed holding count, no autonomous execution; empirical investment quality unproven |
 | 4–6 Stack, monorepo, configuration | Implemented | Next.js/TypeScript/Tailwind/Recharts, Python/FastAPI, PostgreSQL/Compose, environment config |
-| 7 Groww | Adapter implemented; live verification blocked | Installed SDK methods checked; authenticated account/token and entitlement required |
+| 7 Groww | Adapter implemented; authentication blocked | Timeouts, paginated orders, reserved cash and pending/locked position blockers tested with fixtures; read-only live requests rejected with GrowwAPIAuthenticationException on 2026-09-19 |
 | 8 Portfolio | Implemented with boundaries | FIFO lots, cash flows, P&L, dividends/fees/splits; TWRR withheld without boundary data; mergers/demergers not supported |
 | 9 Security master | Implemented | Canonical ISIN, NSE/BSE, equity/ETF/index metadata; metadata imported, no automatic full-universe download |
 | 10 Point-in-time data | Implemented | Four timestamps, versions, published and strict-observed reads, future-revision regression tests |
 | 11 Market data | Partial | Incremental Groww OHLCV cache; no streaming depth, spreads or automatic action feed |
-| 12 Fundamentals | Partial | Historical structured imports and derived ratios; no licensed automated feed |
-| 13 Documents | Partial | Source text import, content hash, chunks and traceability; no PDF download/extraction or semantic index |
-| 14 Features | Partial | Main price/volume and fundamental features tested; sector, ownership and richer relative features require source facts / further implementation |
+| 12 Fundamentals | Partial | Historical structured imports, derived ratios and configurable scheduled source feeds; licensed source access must be supplied |
+| 13 Documents | Partial | Local PDF/text/HTML extraction, raw-byte archive, page-linked passages, deduplication and lexical search; automatic URL download/OCR and embedding semantic index remain |
+| 14 Features | Partial | Main price/volume and fundamental features tested; sector-relative and cross-sectional strength included; richer ownership features require source facts / further implementation |
 | 15 Hunters | Initial implementation | All 12 rule registries; no empirical strategy weighting or validation claim |
 | 16 Funnel | Implemented baseline | Liquidity/freshness, hunter union, configurable research capacity, triage before deep research |
-| 17 Model router | Partial | Compatible-provider fallback, tiers, schema validation, durable budgets; native vendor protocols and optimized task routing remain |
+| 17 Model router | Partial | Compatible, native Anthropic and Gemini protocols; tier-restricted fallback, schema validation, durable budgets and role selection; live calls require configured keys |
 | 18–21 Agents/evidence/bull-bear | Implemented baseline | 11 specialist + independent bull/bear roles, evidence/counter-evidence IDs; citation entailment requires review |
-| 22 Living thesis | Partial | Versioned supporting claims/risks/breakers; comprehensive structured conditions and catalyst calendar remain |
-| 23 Expected returns | Partial | Empirical non-overlapping scenarios at five horizons; no calibrated predictive ensemble or 3Y/5Y model |
-| 24 Calibration | Partial | Outcome groups and descriptive hunter attribution; confidence calibration and sufficient live outcomes remain |
-| 25–28 Allocation/capacity/switching | Implemented baseline | Conservative cash-inclusive optimization, shares, liquidity, FIFO equity taxes and friction; true empirical covariance and full taxpayer model remain |
-| 29 Regime | Partial | Imported-universe breadth; full market/sector/size probabilistic regime model remains |
+| 22 Living thesis | Partial | Versioned bull/bear cases, claims/risks/catalysts/unknowns; user-defined numeric conditions, transition monitoring and incomplete-thesis placeholders for holdings; comprehensive catalyst calendars remain |
+| 23 Expected returns | Partial | Empirical non-overlapping scenarios at seven horizons including 3Y/5Y where sufficient history exists; no calibrated predictive ensemble |
+| 24 Calibration | Partial | Confidence buckets exclude same-symbol overlapping windows; high-vs-medium warnings require sufficient samples; calibrated forecasts and live observations remain |
+| 25–28 Allocation/capacity/switching | Implemented baseline | Conservative cash-inclusive optimization, shares, liquidity, FIFO equity taxes and friction; aligned empirical covariance with explicit proxy fallback; full taxpayer model remains |
+| 29 Regime | Partial | Imported-universe breadth, median volatility, sector leadership and relative size-group returns; probabilities are not manufactured |
 | 30 Scheduler | Implemented | Daily, weekly, fortnightly, 30-day monthly, custom and event-sensitive auto intervals; API must remain running |
-| 31 Event monitoring | Partial | Imported events cause targeted research; automatic exchange event ingestion and numeric thesis-break detection remain |
+| 31 Event monitoring | Partial | Imported/configured-feed events and numeric thesis breaches cause targeted research; a licensed exchange event feed must be configured |
 | 32 Journal | Implemented | Append-only decisions and responses with data/configuration/source hashes, scenarios, reasoning and evidence |
-| 33 Outcomes | Implemented baseline | Seven elapsed-day price-return horizons; dividends/action-adjusted total outcomes and execution attribution remain |
-| 34–35 Backtests/metrics | Partial | Next-open walk-forward baselines, point-in-time data, costs/capacity/actions, returns/drawdown/volatility/turnover; tax, richer metrics and full allocator/12-hunter tests remain |
-| 36 Benchmarks | Partial | Sourced benchmark import/persistence; automated Nifty TRI ingestion and aligned comparison remain |
-| 37 Shadows | Partial | Momentum, equal-weight and cash comparisons; all seven required portfolios remain |
+| 33 Outcomes | Implemented baseline | Seven elapsed-day horizons with split/dividend/recovery-adjusted total outcomes; execution attribution remains |
+| 34–35 Backtests/metrics | Partial | Next-open walk-forward baselines, point-in-time data, costs/capacity/actions, returns/drawdown/volatility/turnover, FIFO equity-sale tax reserves, hit rate/profit factor/holding days; independent twelve-hunter and allocator simulation paths; broad out-of-sample investment validation remains |
+| 36 Benchmarks | Partial | Sourced explicit TRI imports and matching-date portfolio comparisons; automated Nifty TRI ingestion remains |
+| 37 Shadows | Partial | All seven comparison slots implemented; historical research, TRI and actual starting ledger are required where applicable; unavailable slots stay explicit |
 | 38 Attribution | Partial | Descriptive hunter/horizon groups; full sector/model/agent/regime attribution remains |
 | 39–40 Human review | Implemented | Review, inspect, approve/reject, manual execution, actual ledger and reconciliation; no order-placement API |
 | 41 Dashboard | Implemented baseline | Capital, cash, performance, holdings, alerts, freshness, regime and research budget; absent metrics explicitly unavailable |
 | 42 Security detail | Implemented baseline | Prices, signals, scenarios, evidence, research and thesis; richer comparative financial charts remain |
 | 43 Portfolio | Implemented | Actual holdings/cost/P&L, target trades/cash/cost/tax, approval and performance history |
-| 44 Explorer | Partial | Company/symbol and hunter filters; additional sector/liquidity/uncertainty filters remain |
-| 45 Chat | Partial | State/evidence retrieval and source links; full natural-language comparative synthesis remains |
-| 46 Explainability | Implemented baseline | Trade → evidence IDs → source; automatic detailed per-action research synthesis remains |
+| 44 Explorer | Partial | Company/symbol, hunter, sector, liquidity, size, evidence and uncertainty filters, with multiple ranking modes |
+| 45 Chat | Partial | Ticker/company-alias matching, holdings/thesis/feature comparisons and source links; broad conversational AI synthesis remains |
+| 46 Explainability | Implemented baseline | Trade → source IDs and security drilldown, primary catalyst/risk and preserved bull/bear claims; incomplete research is explicit |
 | 47 Alerts | Implemented baseline | In-app data blockers and event records; no external notifications |
-| 48–49 Operation/caching | Implemented | Make commands, setup docs, hashed imports, unchanged research reuse and price cache |
+| 48–49 Operation/caching | Implemented | Make commands including doctor, setup checklist and forms, scheduled source feeds, hashed imports, research reuse and price cache |
 | 50 Cost controls | Implemented baseline | Per-call/day/month limits and task/candidate provenance; conservative reservations, not invoice reconciliation |
 | 51–52 Reliability/freshness | Implemented | Missing/stale blockers, failed sync protection, explicit unknowns, source times shown |
 | 53 Tests | Core verified | Python unit/integration, PostgreSQL smoke, frontend units, Playwright; broader statistical/regime/corporate-action scenarios remain |
@@ -55,14 +55,11 @@ Updated 2026-09-18. Source: `MAXIMUM_DELTA_BUILD_SPEC.md` §§1–63.
 
 ## Verification performed
 
-- 23 Python tests passed with the local PostgreSQL smoke test enabled. Normal offline runs: 22 passed, one PostgreSQL check skipped.
-- Two frontend unit tests passed; TypeScript validation passed.
-- Two Playwright end-to-end workflows passed in a temporary database, including sourced synthetic imports, research unavailable-state handling, review and approval without execution.
-- Production Next.js build passed using webpack.
-- PostgreSQL 17 started locally, migration and immutable-trigger smoke checks passed.
-- npm audit after dependency updates reported zero vulnerabilities.
-- Desktop (1440 px) and mobile (390 px) screenshots inspected. Mobile document width equals viewport width.
-- No real broker account, external fundamental feed or paid AI provider was used; those integrations remain unverified until configured.
+Audit verification is recorded in [audit-report.md](audit-report.md). The prior initial implementation passed its unit, browser, production-build and PostgreSQL checks; audit regressions extend those checks. All browser and unit fixtures are isolated from live accounts. Authenticated broker responses, paid AI integrations, real-world coverage and investment performance remain unverified.
+
+## Current local blockers
+
+Read-only checks on 2026-09-19 found recorded capital but no imported securities, prices or evidence. AI providers are not configured. Groww holdings/positions/orders/cash requests all returned an authentication exception. Existing broker reconciliation records also report differences. Refresh credentials locally and resolve source/ledger coverage using the setup checklist; tests never substitute synthetic fixtures into the portfolio database.
 
 ## Required external inputs
 

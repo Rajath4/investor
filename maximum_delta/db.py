@@ -90,6 +90,13 @@ def database(url):
         else {}
     )
     engine = create_engine(url, **opts)
+    if url.startswith("sqlite"):
+        @event.listens_for(engine, "connect")
+        def sqlite_connect(connection, _):
+            connection.isolation_level = None
+        @event.listens_for(engine, "begin")
+        def sqlite_begin(connection):
+            connection.exec_driver_sql("BEGIN")
     return engine, sessionmaker(engine, expire_on_commit=False)
 
 

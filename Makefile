@@ -16,3 +16,6 @@ research:
 	.venv/bin/python -m maximum_delta.cli research $(ARGS)
 review:
 	.venv/bin/python -m maximum_delta.cli review
+
+doctor:
+	.venv/bin/python -m maximum_delta.cli doctor

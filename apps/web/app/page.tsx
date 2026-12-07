@@ -1,5 +1,13 @@
 "use client";
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  ReadinessPanel,
+  EvidenceImportPanel,
+  EvaluationPanel,
+  DocumentPanel,
+  SecurityImportPanel,
+  ThesisRulesPanel,
+} from "./setup-panels";
+import { useEffect, useState, useRef, type FormEvent } from "react";
 import {
   Activity,
   ArrowDownLeft,
@@ -36,7 +44,8 @@ import {
   Tooltip,
   CartesianGrid,
 } from "recharts";
-import { Dashboard, Stored, Candidate, money, percent, date } from "./types";
+import { Dashboard, Stored, money, percent, date } from "./types";
+import { filterOpportunities } from "./opportunities";
 
 const navigation = [
   { label: "Overview", icon: LayoutDashboard },
@@ -142,6 +151,18 @@ export default function Home() {
     [detail, setDetail] = useState<Record<string, any> | null>(null),
     [search, setSearch] = useState(""),
     [hunter, setHunter] = useState("All hunters");
+  const [sector, setSector] = useState("All sectors"),
+    [eligibleOnly, setEligibleOnly] = useState(false),
+    [minLiquidity, setMinLiquidity] = useState(""),
+    [minMarketCap, setMinMarketCap] = useState(""),
+    [minEvidence, setMinEvidence] = useState(""),
+    [maxUncertainty, setMaxUncertainty] = useState(""),
+    [sort, setSort] = useState("signal");
+  const transactionReference = useRef<string | null>(null);
+  const securityRequest = useRef(0);
+  useEffect(() => {
+    if (modal) transactionReference.current = crypto.randomUUID();
+  }, [modal]);
   const [importText, setImportText] = useState(""),
     [question, setQuestion] = useState(""),
     [messages, setMessages] = useState<
@@ -176,16 +197,20 @@ export default function Home() {
     setSymbol(s);
     setTab("Research");
     setDetail(null);
-    await run("Load research", async () =>
-      setDetail(await api(`securities/${encodeURIComponent(s)}`)),
-    );
+    const request = ++securityRequest.current;
+    await run("Load research", async () => {
+      const result = await api(`securities/${encodeURIComponent(s)}`);
+      if (request === securityRequest.current) setDetail(result);
+    });
   }
   async function submitTransaction(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const type = String(f.get("type"));
     const payload = {
-      reference: crypto.randomUUID(),
+      reference:
+        transactionReference.current ||
+        (transactionReference.current = crypto.randomUUID()),
       type,
       timestamp: new Date(String(f.get("timestamp"))).toISOString(),
       amount: Number(f.get("amount") || 0),
@@ -215,14 +240,21 @@ export default function Home() {
     });
   }
   const p = data?.portfolio;
-  const opportunities = (data?.opportunities || []).filter(
-    (c) =>
-      (c.symbol + " " + c.company_name)
-        .toLowerCase()
-        .includes(search.toLowerCase()) &&
-      (hunter === "All hunters" || c.hunters.some((h) => h.hunter === hunter)),
-  );
-  const decision = selectedDecision || data?.decision;
+  const opportunities = filterOpportunities(data?.opportunities || [], {
+    search,
+    hunter,
+    sector,
+    eligibleOnly,
+    minLiquidity,
+    minMarketCap,
+    minEvidence,
+    maxUncertainty,
+    sort,
+  });
+  const decision =
+    tab === "Decision journal"
+      ? selectedDecision || data?.decision
+      : data?.decision;
   const allocation = decision?.data.allocation;
   const actionButton = (
     <button className="button primary" onClick={() => setModal(true)}>
@@ -371,6 +403,7 @@ export default function Home() {
           {navigation.map(({ label, icon: Icon }) => (
             <button
               key={label}
+              aria-label={label}
               className={tab === label ? "active" : ""}
               onClick={() => {
                 setTab(label);
@@ -775,6 +808,50 @@ export default function Home() {
                     {allocation ? (
                       <div className="padded">
                         <p>{allocation.reason}</p>
+                        <p className="subtle" data-testid="displayed-plan">
+                          Plan: {data.decision?.id} ·{" "}
+                          {date(data.decision?.event_time)}
+                        </p>
+                        <div className="table-wrap">
+                          <table aria-label="Target allocation">
+                            <thead>
+                              <tr>
+                                <th>Security</th>
+                                <th>Target shares</th>
+                                <th>Target value</th>
+                                <th>Weight</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {allocation.target.map(
+                                (h: Record<string, any>) => (
+                                  <tr key={h.symbol}>
+                                    <td>{h.symbol}</td>
+                                    <td>{h.quantity}</td>
+                                    <td>{money(h.value)}</td>
+                                    <td>
+                                      {percent(
+                                        p?.capital ? h.value / p.capital : null,
+                                      )}
+                                    </td>
+                                  </tr>
+                                ),
+                              )}
+                              <tr>
+                                <td>Cash</td>
+                                <td>—</td>
+                                <td>{money(allocation.cash)}</td>
+                                <td>
+                                  {percent(
+                                    p?.capital
+                                      ? allocation.cash / p.capital
+                                      : null,
+                                  )}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
                         <div className="stats-inline">
                           <span>
                             Estimated costs{" "}
@@ -796,6 +873,38 @@ export default function Home() {
                               <span>{t.quantity} shares</span>
                               <b>{money(t.notional)}</b>
                               <p>{t.reason}</p>
+                              <details>
+                                <summary>Thesis & sources</summary>
+                                <p>
+                                  Primary catalyst:{" "}
+                                  {t.primary_catalyst || "Not established"}
+                                </p>
+                                <p>
+                                  Primary risk:{" "}
+                                  {t.primary_risk || "Not established"}
+                                </p>
+                                <p>
+                                  Bull case:{" "}
+                                  {t.bull_case
+                                    ?.map((c: any) => c.claim)
+                                    .join("; ") || "No completed bull research"}
+                                </p>
+                                <p>
+                                  Bear case:{" "}
+                                  {t.bear_case
+                                    ?.map((c: any) => c.claim)
+                                    .join("; ") || "No completed bear research"}
+                                </p>
+                                <p>
+                                  Evidence IDs: {t.evidence_ids?.join(", ")}
+                                </p>
+                                <button
+                                  className="text-button"
+                                  onClick={() => openSecurity(t.symbol)}
+                                >
+                                  Inspect source evidence
+                                </button>
+                              </details>
                             </div>
                           ),
                         )}
@@ -896,6 +1005,49 @@ export default function Home() {
                   )}
                 </section>
               )}
+              {tab === "Portfolio" && (
+                <section className="card">
+                  <div className="section-heading">
+                    <div>
+                      <h2>Total-return benchmarks</h2>
+                      <p>
+                        Portfolio and index returns over matching valuation
+                        dates.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Benchmark</th>
+                          <th>Portfolio</th>
+                          <th>Index TRI</th>
+                          <th>Relative return</th>
+                          <th>Coverage</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.performance.benchmarks?.map(
+                          (b: Record<string, any>) => (
+                            <tr key={b.symbol}>
+                              <td>{b.symbol}</td>
+                              <td>{percent(b.portfolio_return)}</td>
+                              <td>{percent(b.benchmark_return)}</td>
+                              <td>{percent(b.relative_return)}</td>
+                              <td>
+                                {b.status === "available"
+                                  ? `${date(b.start)} – ${date(b.end)}`
+                                  : b.reason}
+                              </td>
+                            </tr>
+                          ),
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
               {tab === "Opportunities" && (
                 <section className="card">
                   <div className="section-heading">
@@ -933,6 +1085,92 @@ export default function Home() {
                         <option key={h}>{h}</option>
                       ))}
                     </select>
+                  </div>
+                  <div className="filters advanced-filters">
+                    <label>
+                      Sector
+                      <select
+                        aria-label="Filter by sector"
+                        value={sector}
+                        onChange={(e) => setSector(e.target.value)}
+                      >
+                        {[
+                          "All sectors",
+                          ...Array.from(
+                            new Set(data.opportunities.map((c) => c.sector)),
+                          ),
+                        ].map((s) => (
+                          <option key={s}>{s}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Minimum daily turnover (₹)
+                      <input
+                        type="number"
+                        min="0"
+                        value={minLiquidity}
+                        onChange={(e) => setMinLiquidity(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Minimum market cap (₹)
+                      <input
+                        type="number"
+                        min="0"
+                        value={minMarketCap}
+                        onChange={(e) => setMinMarketCap(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Minimum evidence sources
+                      <input
+                        type="number"
+                        min="0"
+                        value={minEvidence}
+                        onChange={(e) => setMinEvidence(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Maximum uncertainty (%)
+                      <input
+                        type="number"
+                        min="0"
+                        value={maxUncertainty}
+                        onChange={(e) => setMaxUncertainty(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Rank by
+                      <select
+                        aria-label="Rank opportunities"
+                        value={sort}
+                        onChange={(e) => setSort(e.target.value)}
+                      >
+                        {[
+                          ["signal", "Discovery signal"],
+                          ["momentum", "Momentum"],
+                          ["growth", "Revenue growth"],
+                          ["quality", "ROE"],
+                          ["valuation", "P/E (lowest first)"],
+                          ["evidence", "Evidence sources"],
+                          ["expected_return", "Historical mean return"],
+                          ["uncertainty", "Uncertainty (lowest first)"],
+                        ].map(([v, label]) => (
+                          <option key={v} value={v}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={eligibleOnly}
+                        onChange={(e) => setEligibleOnly(e.target.checked)}
+                      />{" "}
+                      Eligible data only
+                    </label>
                   </div>
                   {opportunityTable}
                 </section>
@@ -1099,6 +1337,24 @@ export default function Home() {
                           </div>
                         </section>
                       </div>
+                      <ThesisRulesPanel
+                        key={symbol + JSON.stringify(detail.thesis_rule)}
+                        symbol={symbol}
+                        rules={detail.thesis_rule?.at(-1)?.data.rules || []}
+                        busy={!!busy}
+                        api={api}
+                        run={async (name, action) =>
+                          run(name, async () => {
+                            const result = await action();
+                            setDetail(
+                              await api(
+                                "securities/" + encodeURIComponent(symbol),
+                              ),
+                            );
+                            return result;
+                          })
+                        }
+                      />
                       <section className="card">
                         <div className="section-heading">
                           <h2>Research & living thesis</h2>
@@ -1187,6 +1443,7 @@ export default function Home() {
                         <button
                           className={`decision-list-item ${decision?.id === d.id ? "selected" : ""}`}
                           key={d.id}
+                          data-decision-id={d.id}
                           onClick={() => setSelectedDecision(d)}
                         >
                           <span>
@@ -1318,6 +1575,34 @@ export default function Home() {
                         Baseline
                         <select name="strategy">
                           <option value="momentum">Momentum</option>
+                          <option value="quant_only">
+                            Quant-only allocator
+                          </option>
+                          <option value="maximum_delta">
+                            Maximum Delta (historical research required)
+                          </option>
+                          <option value="fundamental">Fundamental-only</option>
+                          <option value="previous_portfolio">
+                            Previous portfolio without switching
+                          </option>
+                          {[
+                            "Momentum",
+                            "Earnings acceleration",
+                            "Growth",
+                            "Quality",
+                            "Value",
+                            "Turnaround",
+                            "Catalyst",
+                            "Breakout",
+                            "Long-term compounder",
+                            "Asymmetric",
+                            "Sector rotation",
+                            "ETF opportunity",
+                          ].map((name) => (
+                            <option key={name} value={"hunter:" + name}>
+                              {name} Hunter
+                            </option>
+                          ))}
                           <option value="equal_weight">
                             Equal-weight candidates
                           </option>
@@ -1329,6 +1614,7 @@ export default function Home() {
                       </button>
                     </form>
                   </section>
+                  <EvaluationPanel busy={!!busy} run={run} api={api} />
                   {backtests.map((b) => (
                     <section className="card" key={b.id}>
                       <div className="section-heading">
@@ -1377,7 +1663,7 @@ export default function Home() {
                     <section className="card">
                       <Empty
                         title="No shortcuts through history"
-                        body="Import historical data with publication times and corporate actions before testing. Results include transaction costs; tax is not modeled in baseline backtests."
+                        body="Import historical data with publication times and corporate actions before testing. Results include transaction costs and conservative equity-sale tax reserves; taxpayer-specific adjustments are excluded."
                       />
                     </section>
                   )}
@@ -1507,6 +1793,17 @@ export default function Home() {
                           >
                             <RefreshCw size={15} /> Refresh market data
                           </button>
+                          <button
+                            className="button"
+                            disabled={!!busy}
+                            onClick={() =>
+                              run("Refresh source feeds", () =>
+                                api("feeds-refresh", {}),
+                              )
+                            }
+                          >
+                            Refresh source feeds
+                          </button>
                         </div>
                       </div>
                     </section>
@@ -1532,6 +1829,10 @@ export default function Home() {
                       </div>
                     </section>
                   </div>
+                  <ReadinessPanel readiness={data.health.readiness} />
+                  <SecurityImportPanel busy={!!busy} run={run} api={api} />
+                  <DocumentPanel busy={!!busy} run={run} api={api} />
+                  <EvidenceImportPanel busy={!!busy} run={run} api={api} />
                   <section className="card">
                     <div className="section-heading">
                       <div>
