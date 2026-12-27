@@ -33,6 +33,336 @@ export type StockOutlook = {
   note: string;
 };
 
+export type PickScoreBreakdown = {
+  rank: number;
+  eligible_pool: number;
+  raw_score: number;
+  final_score: number;
+  base_rank: number | null;
+  sharpe_rank: number | null;
+  quant_rank: number | null;
+  pre_rank: number | null;
+  weights: Record<string, number>;
+  penalties: string[];
+  synthetic?: boolean;
+  synthesized_from_pool?: boolean;
+};
+
+export type DecisionStep = {
+  stage: number;
+  role: string;
+  mandate?: string;
+  inputs_used?: string[];
+  engine: string;
+  status: "pass" | "warn" | "fail" | "neutral";
+  summary: string;
+  details: string[];
+};
+
+export type AgentBlueprint = {
+  id: string;
+  name: string;
+  role_badge: string;
+  category: "Deterministic Gates" | "Investment Committee" | "Discovery & Advisory" | string;
+  pipeline: string;
+  engine_type: "Deterministic" | "Gemini AI" | string;
+  execution_pattern?: string;
+  purpose: string;
+  inputs: string[];
+  outputs: string[];
+  guardrails: string[];
+  live_metric: string;
+  calls: number | null;
+  avg_latency_sec: number | null;
+  cost_inr: number | null;
+  models_used: string[];
+};
+
+export type PipelineStage = {
+  step: number;
+  title: string;
+  agent_name: string;
+  engine_type: "Deterministic" | "Gemini AI" | string;
+  purpose: string;
+  input_summary: string;
+  output_summary: string;
+  guardrail: string;
+  status: "complete" | "partial" | "pending" | string;
+  cost_note: string;
+  live_artifact: string;
+};
+
+export type InterAgentHighlight = {
+  category: string;
+  badge: string;
+  title: string;
+  detail: string;
+  agents_involved: string[];
+  severity: "info" | "success" | "warn";
+};
+
+export type FinderAppearance = {
+  horizon: HorizonWindow;
+  rank: number;
+  total_picks: number;
+  score: number;
+  score_breakdown: PickScoreBreakdown;
+  why_now?: string;
+  ai_verdict?: "Top Buy" | "Strong Buy" | "Watch" | "Avoid Trap";
+  ai_conviction?: number;
+  ai_thesis?: string;
+  key_risk?: string;
+  news_catalyst?: string;
+  catalyst_tags: string[];
+  recent_news: { title: string; url?: string; pub_date?: string }[];
+};
+
+export type AuditRunEntry = {
+  id: string;
+  event_time: string;
+  task: string;
+  agent: string;
+  roles_played?: string[];
+  target: string;
+  requested_model: string;
+  model: string;
+  fallback_used: boolean;
+  fallback_reason?: string | null;
+  thinking_level: string;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  cost_inr: number;
+  latency_sec: number;
+  status: string;
+};
+
+export type RoleOutputItem = {
+  role: string;
+  stance: "bullish" | "bearish" | "neutral" | "decision" | string;
+  statement: string;
+};
+
+export type TechnicalCallMeta = {
+  schema_name: string;
+  execution_mode: string;
+  requested_model: string;
+  actual_model: string;
+  thinking_level: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  tokens_per_sec: number;
+  latency_sec: number;
+  cost_usd: number;
+  cost_inr: number;
+  fallback_used: boolean;
+};
+
+export type AgentCallDetail = AuditRunEntry & {
+  execution_mode?: string;
+  role_outputs?: RoleOutputItem[];
+  technical_meta?: TechnicalCallMeta;
+  outcome_badge: string;
+  headline: string;
+  role_output: string;
+  highlights: string[];
+  inspect_symbol: string | null;
+};
+
+export type AgentCallsPayload = {
+  agent_id: string;
+  agent_name: string;
+  task: string;
+  role_key: string | null;
+  active_role?: string | null;
+  roles_played?: string[];
+  total_calls: number;
+  calls: AgentCallDetail[];
+};
+
+export type StockFinalDecision = {
+  badge: string;
+  tone: "positive" | "negative" | "warn" | "neutral" | string;
+  headline: string;
+  horizon: HorizonWindow | string;
+  swap_context: {
+    role_in_swap: "holding" | "best_replacement" | "runner_up" | "excluded_trap" | string;
+    verdict: string;
+    reason: string;
+    counterpart_symbol: string | null;
+    counterpart_trading_symbol: string | null;
+    net_edge_inr: number | null;
+    friction_inr: number | null;
+    buy_qty: number | null;
+    buy_notional_inr: number | null;
+    wait_days: number | null;
+  } | null;
+  latest_ai_cost_inr: number | null;
+  latest_ai_latency_sec: number | null;
+};
+
+export type StockDecisionTrail = {
+  symbol: string;
+  is_held: boolean;
+  in_market_finder: boolean;
+  finder_appearances: FinderAppearance[];
+  finder_role_contributions?: Record<string, string> | null;
+  roles_participated?: { name: string; category: "engine" | "committee" | "discovery" | string }[];
+  final_decision?: StockFinalDecision;
+  committee_steps: DecisionStep[];
+  ai_runs: AgentCallDetail[];
+};
+
+export type AgentPerfRow = {
+  task: string;
+  agent: string;
+  roles_played?: string[];
+  calls: number;
+  avg_latency_sec: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  cost_inr: number;
+  fallback_count: number;
+  fallback_rate_pct: number;
+  models_used: string[];
+  last_run_at: string;
+};
+
+export type AuditTrailPayload = {
+  active_horizon: HorizonWindow;
+  system_architecture?: {
+    agents: AgentBlueprint[];
+    pipelines: {
+      market_finder: PipelineStage[];
+      portfolio_review: PipelineStage[];
+    };
+    inter_agent_highlights: InterAgentHighlight[];
+  };
+  market_finder: {
+    available: boolean;
+    run_id?: string;
+    generated_at?: string;
+    ai_verified_at?: string;
+    focus_horizon?: HorizonWindow;
+    active_horizon: HorizonWindow;
+    strategy: {
+      name: string;
+      summary: string;
+      exit_tax: string;
+      weights: Record<string, number>;
+    };
+    funnel_trace?: {
+      universe_total: number;
+      passed_liquidity_gate: number;
+      rejected_counts: Record<string, number>;
+      shortlist_total: number;
+      fundamentals_attempted: number;
+      fundamentals_ok: number;
+      has_exact_rejections: boolean;
+      active_horizon_funnel: {
+        strategy_name: string;
+        weights: Record<string, number>;
+        eligible_count: number;
+        excluded_forensic: { symbol: string; trading_symbol: string; flags: string[] }[];
+        excluded_negative_base: number;
+        sector_capped: { symbol: string; trading_symbol: string; sector: string; score: number }[];
+        selected_count: number;
+      };
+    };
+    market_pulse?: MarketPulse;
+    picks_audit: {
+      symbol: string;
+      trading_symbol: string;
+      company_name: string;
+      sector: string;
+      instrument_type: string;
+      price: number;
+      score: number;
+      horizon_bear: number;
+      horizon_base: number;
+      horizon_bull: number;
+      prob_gain: number;
+      score_breakdown: PickScoreBreakdown;
+      forensic: { badge?: string; score?: number; ruin_risk?: string; flags?: string[] };
+      reverse_dcf: { label?: string; pe?: number | null; implied_growth_5y?: number | null; observed_growth?: number | null };
+      catalyst_tags: string[];
+      news_catalyst: string;
+      ai_verdict?: "Top Buy" | "Strong Buy" | "Watch" | "Avoid Trap";
+      ai_conviction?: number;
+      ai_thesis?: string;
+      key_risk?: string;
+      why_now?: string;
+    }[];
+    agent_contributions?: Record<string, string>;
+    memo_telemetry?: {
+      mode?: string;
+      model_used?: string;
+      requested_model?: string;
+      fallback_used?: boolean;
+      fallback_reason?: string | null;
+      thinking_level?: string;
+      cost_inr?: number;
+      focus_horizon?: HorizonWindow;
+    } | null;
+    swap_decisions: SwapRow[];
+    macro_headlines_count?: number;
+  };
+  portfolio_review: {
+    available: boolean;
+    review_id: string | null;
+    created_at: string | null;
+    verdict_code: string | null;
+    horizon_key: HorizonWindow;
+    cio: {
+      market_posture?: string;
+      headline?: string;
+      executive_letter?: string;
+      portfolio_risks?: string[];
+    } | null;
+    ai_telemetry: {
+      cache_hits_zero_cost?: number;
+      fresh_gemini_calls?: number;
+      review_cost_usd?: number;
+      review_cost_inr?: number;
+      fast_model?: string;
+      deep_model?: string;
+    } | null;
+    stock_trails: {
+      symbol: string;
+      trading_symbol: string;
+      company_name: string;
+      is_held: boolean;
+      thesis_status: string;
+      conviction?: number | null;
+      action_label: string;
+      analysis_mode: string;
+      model_used: string;
+      roles_played?: string[];
+      steps: DecisionStep[];
+    }[];
+  };
+  agent_performance: {
+    summary: {
+      total_calls: number;
+      total_input_tokens: number;
+      total_output_tokens: number;
+      total_cost_usd: number;
+      total_cost_inr: number;
+      avg_latency_sec: number;
+      fallback_count: number;
+      fallback_rate_pct: number;
+      monthly_spent_usd: number;
+      monthly_spent_inr: number;
+      monthly_budget_usd: number;
+      monthly_budget_inr: number;
+    };
+    by_agent: AgentPerfRow[];
+    recent_runs: AuditRunEntry[];
+  };
+};
+
 export type MarketFinderPick = {
   symbol: string;
   trading_symbol: string;
@@ -45,6 +375,7 @@ export type MarketFinderPick = {
   lenses: string[];
   why_now: string;
   score: number;
+  score_breakdown?: PickScoreBreakdown | null;
   horizon: HorizonWindow;
   horizon_bear: number;
   horizon_base: number;
@@ -75,6 +406,13 @@ export type MarketFinderPick = {
   max_drawdown?: number | null;
   from_52w_high?: number | null;
   cagr_3y_price?: number | null;
+  ai_verdict?: "Top Buy" | "Strong Buy" | "Watch" | "Avoid Trap";
+  ai_conviction?: number;
+  ai_thesis?: string;
+  key_risk?: string;
+  news_catalyst?: string;
+  catalyst_tags?: string[];
+  recent_news?: { title: string; url?: string; pub_date?: string }[];
 };
 
 export type MarketPulse = {
@@ -89,17 +427,36 @@ export type MarketFinderRun = {
   run_id: string;
   record_id?: string;
   generated_at: string;
+  focus_horizon?: HorizonWindow;
+  ai_verified_at?: string;
   universe_size: number;
   scanned_ok: number;
   finalists: number;
+  funnel_trace?: Record<string, any>;
   market_pulse?: MarketPulse;
+  macro_catalysts?: {
+    fetched_at?: string;
+    headlines: { title: string; url?: string; pub_date?: string; bucket?: string }[];
+  } | null;
   picks: Partial<Record<HorizonWindow, MarketFinderPick[]>> & Record<"3M" | "6M" | "1Y", MarketFinderPick[]>;
   memo: {
     headline: string;
     summary: string;
+    swap_verdict?: string;
+    macro_tailwinds?: string[];
+    beneficiary_sectors?: string[];
     by_horizon?: Record<string, string>;
+    vetted_picks?: any[];
     cautions: string[];
+    agent_contributions?: Record<string, string>;
     mode?: string;
+    model_used?: string;
+    requested_model?: string;
+    fallback_used?: boolean;
+    fallback_reason?: string | null;
+    thinking_level?: string;
+    focus_horizon?: HorizonWindow;
+    cost_inr?: number;
   } | null;
   ai_cost_inr: number;
 };
@@ -139,8 +496,18 @@ export type SwapRow = {
     buy_notional_inr?: number;
     keep_terminal_inr?: number;
     swap_terminal_inr?: number;
+    ai_verdict?: string;
+    ai_conviction?: number;
   } | null;
   alternatives?: NonNullable<SwapRow["best"]>[];
+  excluded_traps?: {
+    symbol: string;
+    trading_symbol: string;
+    ai_verdict: string;
+    ai_conviction?: number;
+    key_risk?: string;
+  }[];
+  evaluated_count?: number;
   verdict: "KEEP" | "SWAP" | "WAIT_THEN_SWAP";
   reason: string;
   wait_days: number | null;
@@ -530,4 +897,5 @@ export type StockDossierPayload = {
   fundamentals: Record<string, any>[];
   evidence: { id: string; date: string; claim: string; excerpt: string; source: string }[];
   ai_runs: Record<string, any>[];
+  decision_trail?: StockDecisionTrail;
 };

@@ -11,6 +11,11 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from maximum_delta.advisor.audit_trail import (
+    build_agent_calls_payload,
+    build_audit_trail_payload,
+    build_stock_decision_trail,
+)
 from maximum_delta.advisor.chat_agent import ask_personal_advisor
 from maximum_delta.advisor.committee import analyze_stock_committee
 from maximum_delta.advisor.groww_sync import sync_groww_portfolio
@@ -20,6 +25,7 @@ from maximum_delta.advisor.market_finder import (
     build_swap_report,
     ensure_all_horizon_picks,
     latest_run,
+    reverify_market_scan_ai,
     run_market_scan,
 )
 from maximum_delta.advisor.outlook import build_outlook
@@ -105,6 +111,13 @@ class ChatBody(V2Model):
     question: str = Field(min_length=1, max_length=4000)
     model: str | None = None
     thinking_level: Literal["off", "low", "medium", "high"] | None = None
+
+
+class MarketScanBody(V2Model):
+    horizon: Literal["3M", "6M", "1Y", "3Y"] | None = None
+    model: str | None = None
+    thinking_level: Literal["off", "low", "medium", "high"] | None = None
+    mode: Literal["full", "ai_only"] = "full"
 
 
 class SettingsPatchBody(V2Model):
@@ -242,12 +255,14 @@ def respond_action(
 def get_stock_dossier(symbol: str, session=Depends(_session, scope="function")):
     canon = canonical_key(symbol)
     ensure_instrument(session, canon)
+    session.commit()
     scanned = scan_universe(session)
     by_sym = {p["symbol"]: p for p in scanned}
     prof = by_sym.get(canon)
     if not prof:
         # Fetch live data on first visit if no local bars exist yet
         refresh_universe_data(session, [canon], fetch_fundamentals=True, news_symbols={canon})
+        session.commit()
         scanned = scan_universe(session)
         by_sym = {p["symbol"]: p for p in scanned}
         prof = by_sym.get(canon)
@@ -259,14 +274,18 @@ def get_stock_dossier(symbol: str, session=Depends(_session, scope="function")):
 
     bars = adjusted_history(session, canon)
     thesis_rec = latest(session, "living_thesis", canon)
-    thesis_history = [r["data"] for r in records(session, "living_thesis", canon)][-5:]
+    thesis_records_all = records(session, "living_thesis", canon)
+    thesis_history = [r["data"] for r in thesis_records_all][-5:]
     ev_rows = records(session, "evidence", canon)[-12:]
     fund_rows = records(session, "fundamental", canon)[-6:]
+    all_usage = records(session, "model_usage")
     usage_rows = [
         r["data"]
-        for r in records(session, "model_usage")
+        for r in all_usage
         if r["data"].get("candidate") == canon
     ][-6:]
+    finder_run = latest_run(session)
+    finder_runs_all = records(session, "market_finder_run", "latest")
 
     thesis_data = thesis_rec["data"] if thesis_rec else (prof or {}).get("living_thesis")
     outlook = None
@@ -278,6 +297,34 @@ def get_stock_dossier(symbol: str, session=Depends(_session, scope="function")):
             prof.get("instrument_type") == "etf",
             position_value=position_value,
         )
+
+    cfg = get_advisor_settings(session)
+    swap_rows = None
+    if finder_run and (holdings_rich or state.get("cash", 0) > 0):
+        capital_val = float(state.get("capital") or state.get("cash") or 0.0)
+        sw_all = build_swap_report(
+            holdings=holdings_rich,
+            cash=float(state.get("cash") or 0.0),
+            capital=capital_val,
+            run=finder_run,
+            tax_summary=annual_summary(session),
+            cfg=cfg,
+        )
+        swap_rows = (sw_all.get(cfg.investment_horizon) or {}).get("rows") or []
+
+    decision_trail = build_stock_decision_trail(
+        symbol=canon,
+        profile=prof,
+        holding=holding_entry,
+        living_thesis=thesis_data,
+        latest_finder=finder_run,
+        latest_review=latest_rev,
+        usage_rows=all_usage,
+        thesis_records=thesis_records_all,
+        finder_runs=finder_runs_all,
+        swap_rows=swap_rows,
+        active_horizon=cfg.investment_horizon,
+    )
 
     return {
         "symbol": canon,
@@ -302,6 +349,7 @@ def get_stock_dossier(symbol: str, session=Depends(_session, scope="function")):
             for e in ev_rows[::-1]
         ],
         "ai_runs": usage_rows[::-1],
+        "decision_trail": decision_trail,
     }
 
 
@@ -313,7 +361,9 @@ def run_stock_deep_dive(
 ):
     canon = canonical_key(symbol)
     ensure_instrument(session, canon)
+    session.commit()
     refresh_universe_data(session, [canon], fetch_fundamentals=True, news_symbols={canon})
+    session.commit()
     scanned = scan_universe(session)
     prof = next((p for p in scanned if p["symbol"] == canon), None)
     if not prof:
@@ -452,6 +502,19 @@ def get_chat_history(limit: int = 25, session=Depends(_session, scope="function"
     return {"turns": [t["data"] for t in turns]}
 
 
+@router.get("/audit-trail")
+def get_audit_trail(session=Depends(_session, scope="function")):
+    return build_audit_trail_payload(session)
+
+
+@router.get("/audit-trail/agents/{agent_id}/calls")
+def get_agent_calls(agent_id: str, limit: int = 30, session=Depends(_session, scope="function")):
+    payload = build_agent_calls_payload(session, agent_id, limit=limit)
+    if payload is None:
+        raise HTTPException(404, f"Unknown agent id: {agent_id}")
+    return payload
+
+
 @router.get("/models")
 def list_gemini_models():
     return {
@@ -479,19 +542,69 @@ def save_settings(body: SettingsPatchBody, session=Depends(_session, scope="func
 
 
 @router.post("/jobs/market-scan")
-def launch_market_scan():
+def launch_market_scan(body: MarketScanBody | None = None):
+    req_horizon = body.horizon if body else None
+    req_model = body.model if body else None
+    req_thinking = body.thinking_level if body else None
+    req_mode = body.mode if body else "full"
+
     def _work(report):
         with Session() as s:
             cfg = get_advisor_settings(s)
-            held = [h["symbol"] for h in portfolio(s)["holdings"]]
+            state = portfolio(s)
+            held = [h["symbol"] for h in state["holdings"]]
+            scanned = scan_universe(s)
+            by_sym = {p["symbol"]: p for p in scanned}
+            latest_rev = latest(s, "advisor_review", "portfolio")
+            rich_holdings = enrich_holdings_with_intelligence(s, state, by_sym, latest_rev)
+            holdings_summary = [
+                {
+                    "symbol": h["symbol"],
+                    "market_value_inr": round(h["market_value"], 0),
+                    "thesis_status": h["thesis_status"],
+                    "unrealized_pnl_pct": round(h["unrealized_pnl_pct"] * 100, 1),
+                    "ltcg_status": h["ltcg"]["badge"],
+                }
+                for h in rich_holdings
+            ]
+            focus_h = req_horizon or cfg.investment_horizon
             s.rollback()
-            res = run_market_scan(
-                s, cfg, held, progress_cb=report, memo_fn=make_memo_fn(cfg)
-            )
+            if req_mode == "ai_only":
+                res = reverify_market_scan_ai(
+                    s,
+                    cfg,
+                    focus_horizon=focus_h,
+                    model_override=req_model,
+                    thinking_level_override=req_thinking,
+                    holdings_summary=holdings_summary,
+                    progress_cb=report,
+                )
+            else:
+                res = run_market_scan(
+                    s,
+                    cfg,
+                    held,
+                    focus_horizon=focus_h,
+                    progress_cb=report,
+                    memo_fn=make_memo_fn(
+                        cfg,
+                        focus_horizon=focus_h,
+                        model_override=req_model,
+                        thinking_level_override=req_thinking,
+                        holdings_summary=holdings_summary,
+                    ),
+                )
+        memo_out = res.get("memo") or {}
         return {
             "run_id": res["run_id"],
             "scanned": res["scanned_ok"],
             "finalists": res["finalists"],
+            "focus_horizon": res.get("focus_horizon", focus_h),
+            "model_used": memo_out.get("model_used"),
+            "requested_model": memo_out.get("requested_model"),
+            "thinking_level": memo_out.get("thinking_level"),
+            "fallback_used": memo_out.get("fallback_used", False),
+            "fallback_reason": memo_out.get("fallback_reason"),
             "cost_inr": res["ai_cost_inr"],
         }
 

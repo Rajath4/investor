@@ -26,7 +26,7 @@ from maximum_delta.advisor.settings_store import (
 )
 from maximum_delta.advisor.switch_engine import compare_hold_vs_switch
 from maximum_delta.advisor.universe_seed import ensure_instrument
-from maximum_delta.db import append, stamp
+from maximum_delta.db import append, records, stamp
 from maximum_delta.portfolio import add_transaction, portfolio
 from maximum_delta.tax import annual_summary
 
@@ -573,7 +573,9 @@ def test_gemini_model_catalog_thinking_config_and_retry(session, monkeypatch):
         tiers = {m["tier"] for m in models}
         assert tiers == {"low_cost", "balanced", "deep_thinking"}
         ids = {m["id"] for m in models}
-        assert {"gemini-3.1-flash-lite", "gemini-2.5-pro", "gemini-3.1-pro-preview", "gemini-4-neon", "gemini-4-carbon"} <= ids
+        assert {"gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-4-neon", "gemini-4-carbon"} <= ids
+        assert "gemini-2.5-flash" not in ids
+        assert "gemini-2.5-pro" not in ids
 
         r_put = client.put("/api/v2/settings", json={"gemini_thinking_level": "high"})
         assert r_put.status_code == 200
@@ -645,3 +647,310 @@ def test_gemini_model_catalog_thinking_config_and_retry(session, monkeypatch):
     assert chat_bodies[0][1]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MEDIUM"}
     assert chat_res["model_used"] == "gemini-4-neon"
     assert chat_res["thinking_level"] == "medium"
+
+    # 4. 429 fallback reports honest fallback_used + fallback_reason and tries gemini-3-flash-preview first
+    fb_urls = []
+
+    def _fb_handler(request: httpx.Request) -> httpx.Response:
+        fb_urls.append(str(request.url))
+        if "gemini-4-carbon" in str(request.url):
+            return httpx.Response(429, json={"error": {"message": "You exceeded your current quota"}})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": "Here is JSON: {\"ok\": true}"}]}}],
+                "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 10},
+            },
+        )
+
+    fb_parsed, fb_meta = call_gemini_json(
+        session,
+        preferred_model="gemini-4-carbon",
+        task_label="TestFallback",
+        target_key="portfolio",
+        system_prompt="Return json",
+        user_payload={"q": "hi"},
+        cfg=cfg,
+        thinking_level="low",
+        transport=httpx.MockTransport(_fb_handler),
+    )
+    assert fb_parsed == {"ok": True}
+    assert "gemini-4-carbon" in fb_urls[0]
+    assert "gemini-3-flash-preview" in fb_urls[1]
+    assert fb_meta["requested_model"] == "gemini-4-carbon"
+    assert fb_meta["model"] == "gemini-3-flash-preview"
+    assert fb_meta["fallback_used"] is True
+    assert "429" in fb_meta["fallback_reason"]
+    assert "quota" in fb_meta["fallback_reason"].lower()
+
+
+def test_audit_trail_and_stock_decision_trail_endpoints(session):
+    sym = ensure_instrument(session, "NSE:AUDITCO", company_name="Audit Co", sector="Industrials")
+    _seed_bars(session, sym, 100.0, 0.002, days=140)
+    ts = stamp()
+    append(
+        session,
+        "fundamental",
+        sym,
+        {
+            "period_end": "2026-09-30",
+            "frequency": "quarterly",
+            "roce": 0.24,
+            "roe": 0.22,
+            "eps_growth": 0.30,
+            "revenue_growth": 0.26,
+            "cash_conversion": 0.95,
+            "pe": 25.0,
+        },
+        source="Test",
+        event_time=ts,
+        published_time=ts,
+        effective_time=ts,
+    )
+    session.commit()
+
+    with TestClient(app) as client:
+        r_audit = client.get("/api/v2/audit-trail")
+        assert r_audit.status_code == 200
+        audit = r_audit.json()
+        assert "market_finder" in audit
+        assert "portfolio_review" in audit
+        assert "agent_performance" in audit
+        assert "summary" in audit["agent_performance"]
+        assert "by_agent" in audit["agent_performance"]
+        assert "recent_runs" in audit["agent_performance"]
+
+        arch = audit["system_architecture"]
+        assert len(arch["agents"]) == 10
+        assert all(
+            a["purpose"] and a["inputs"] and a["outputs"] and a["guardrails"] and a["execution_pattern"]
+            for a in arch["agents"]
+        )
+        assert len(arch["pipelines"]["market_finder"]) == 6
+        assert len(arch["pipelines"]["portfolio_review"]) == 6
+        assert isinstance(arch["inter_agent_highlights"], list)
+
+        # Seed a matching StockCommittee usage row + living_thesis to verify on-demand call inspection
+        append(
+            session,
+            "model_usage",
+            "StockCommittee",
+            {
+                "provider": "gemini",
+                "model": "gemini-3.1-flash-lite",
+                "requested_model": "gemini-3.1-flash-lite",
+                "fallback_used": False,
+                "thinking_level": "off",
+                "candidate": sym,
+                "task": "StockCommittee",
+                "input_tokens": 500,
+                "output_tokens": 200,
+                "cost_usd": 0.0001,
+                "cost_inr": 0.0085,
+                "cost_type": "actual",
+                "latency_sec": 1.12,
+                "status": "complete",
+            },
+            source="Test",
+            event_time=ts,
+        )
+        append(
+            session,
+            "living_thesis",
+            sym,
+            {
+                "symbol": sym,
+                "thesis_status": "strong",
+                "conviction": 8.4,
+                "one_line_verdict": "Strong ROCE compounder.",
+                "why_plain_english": "Expanding margins with clean cash conversion.",
+                "narrative_delta_qoq": "PAT rose 30% YoY.",
+                "bull_case_points": ["30% earnings growth"],
+                "bear_case_points": ["Valuation risk if growth cools"],
+                "catalysts": ["New plant ramp-up"],
+                "thesis_breakers": ["OCF/PAT below 0.5x"],
+                "permanent_loss_risk": "low",
+                "bear_3y_cagr": 0.05,
+                "base_3y_cagr": 0.22,
+                "bull_3y_cagr": 0.34,
+                "agent_feedback": {
+                    "filing_extractor": "Quarterly filing confirms 30% PAT jump.",
+                    "growth_analyst": "ROCE of 24% supports durable compounding.",
+                    "devils_advocate": "Main risk is multiple compression if orders slip.",
+                },
+            },
+            source="Test",
+            event_time=ts,
+        )
+        session.commit()
+
+        # Verify role-specific on-demand call inspection against isolated test session
+        from maximum_delta.advisor.audit_trail import build_agent_calls_payload
+
+        fe = build_agent_calls_payload(session, "filing_extractor")
+        assert fe is not None
+        assert fe["total_calls"] == 1
+        assert fe["agent_name"] == "Role 1: Filing & Catalyst Analyst"
+        assert fe["active_role"] == "Filing & Catalyst Analyst"
+        assert "Filing & Catalyst Analyst" in fe["roles_played"]
+        assert "Growth & Moat Analyst" in fe["roles_played"]
+        assert "Devil's Advocate" in fe["roles_played"]
+        assert fe["calls"][0]["inspect_symbol"] == sym
+        assert "30% PAT jump" in fe["calls"][0]["role_output"]
+        assert fe["calls"][0]["headline"] == "Strong ROCE compounder."
+        assert fe["calls"][0]["highlights"]
+        assert len(fe["calls"][0]["role_outputs"]) == 3
+        assert {ro["role"] for ro in fe["calls"][0]["role_outputs"]} == {
+            "Filing & Catalyst Analyst",
+            "Growth & Moat Analyst",
+            "Devil's Advocate",
+        }
+        assert fe["calls"][0]["technical_meta"]["schema_name"] == "StockCommitteeSchema"
+        assert fe["calls"][0]["technical_meta"]["execution_mode"] == "Single-call 3-role debate"
+        assert fe["calls"][0]["technical_meta"]["total_tokens"] == 700
+        assert fe["calls"][0]["technical_meta"]["tokens_per_sec"] > 0
+
+        da = build_agent_calls_payload(session, "devils_advocate")
+        assert da is not None
+        assert da["active_role"] == "Devil's Advocate"
+        assert "multiple compression" in da["calls"][0]["role_output"]
+
+        assert build_agent_calls_payload(session, "unknown_agent") is None
+
+        # Verify HTTP routes wired cleanly
+        assert client.get("/api/v2/audit-trail/agents/filing_extractor/calls").status_code == 200
+        assert client.get("/api/v2/audit-trail/agents/devils_advocate/calls").status_code == 200
+        assert client.get("/api/v2/audit-trail/agents/unknown_agent/calls").status_code == 404
+
+        # Verify per-stock build_stock_decision_trail enriches both StockCommittee & FinderMemo calls
+        from maximum_delta.advisor.audit_trail import build_stock_decision_trail
+
+        finder_run = {
+            "focus_horizon": "1Y",
+            "picks": {
+                "1Y": [
+                    {
+                        "symbol": sym,
+                        "trading_symbol": "AUDITCO",
+                        "score": 91.2,
+                        "why_now": "Strong earnings acceleration.",
+                        "catalyst_tags": ["Order Win"],
+                        "ai_verdict": "Top Buy",
+                        "ai_conviction": 8.9,
+                        "ai_thesis": "High ROCE orderbook visibility.",
+                        "key_risk": "Input cost spike",
+                    }
+                ]
+            },
+            "memo": {
+                "focus_horizon": "1Y",
+                "headline": "Top 1Y compounders",
+                "swap_verdict": "Prefer AUDITCO.",
+                "macro_tailwinds": ["PLI capex expansion"],
+                "vetted_picks": [
+                    {
+                        "trading_symbol": "AUDITCO",
+                        "ai_verdict": "Top Buy",
+                        "ai_conviction": 8.9,
+                        "ai_thesis": "High ROCE orderbook visibility.",
+                        "key_risk": "Input cost spike",
+                        "news_catalyst": "Bagged Rs 500 Cr order",
+                    }
+                ],
+            },
+        }
+        fake_usage = [
+            {
+                "id": "u1",
+                "event_time": ts,
+                "data": {
+                    "task": "StockCommittee",
+                    "candidate": sym,
+                    "model": "gemini-3.1-flash-lite",
+                    "input_tokens": 500,
+                    "output_tokens": 200,
+                    "cost_usd": 0.0001,
+                    "cost_inr": 0.0085,
+                    "latency_sec": 1.12,
+                    "status": "complete",
+                },
+            },
+            {
+                "id": "u2",
+                "event_time": ts,
+                "data": {
+                    "task": "FinderMemo",
+                    "candidate": "market_1Y",
+                    "model": "gemini-3-flash-preview",
+                    "input_tokens": 900,
+                    "output_tokens": 300,
+                    "cost_usd": 0.0005,
+                    "cost_inr": 0.043,
+                    "latency_sec": 2.4,
+                    "status": "complete",
+                },
+            },
+        ]
+        enriched_trail = build_stock_decision_trail(
+            symbol=sym,
+            profile=None,
+            holding=None,
+            living_thesis=None,
+            latest_finder=finder_run,
+            latest_review=None,
+            usage_rows=fake_usage,
+            thesis_records=records(session, "living_thesis", sym),
+            finder_runs=[{"event_time": ts, "data": finder_run}],
+            swap_rows=[
+                {
+                    "holding": {"symbol": "NSE:OLDCO", "trading_symbol": "OLDCO"},
+                    "best": {
+                        "symbol": sym,
+                        "trading_symbol": "AUDITCO",
+                        "net_edge_inr": 25000.0,
+                        "friction_inr": 650.0,
+                        "buy_qty": 12,
+                        "buy_notional_inr": 48000.0,
+                    },
+                    "verdict": "SWAP",
+                    "reason": "Expected higher net after-tax return.",
+                    "alternatives": [],
+                    "excluded_traps": [],
+                }
+            ],
+            active_horizon="1Y",
+        )
+        assert len(enriched_trail["ai_runs"]) == 2
+        by_t = {r["task"]: r for r in enriched_trail["ai_runs"]}
+        assert "STRONG" in by_t["StockCommittee"]["outcome_badge"]
+        assert "Expanding margins" in by_t["StockCommittee"]["role_output"]
+        assert "Top Buy" in by_t["FinderMemo"]["outcome_badge"]
+        assert by_t["FinderMemo"]["agent"] == "Market Discovery AI Strategist"
+        assert "Swap & Tax Strategist" in by_t["FinderMemo"]["roles_played"]
+        assert len(by_t["FinderMemo"]["role_outputs"]) == 4
+        assert len(by_t["StockCommittee"]["role_outputs"]) == 3
+        assert by_t["FinderMemo"]["technical_meta"]["schema_name"] == "FinderMemo"
+        assert "orderbook visibility" in by_t["FinderMemo"]["role_output"]
+        assert enriched_trail["finder_role_contributions"] is not None
+        rp_names = [r["name"] for r in enriched_trail["roles_participated"]]
+        assert "Quant, Reverse-DCF & Forensic Engine" in rp_names
+        assert "Filing & Catalyst Analyst" in rp_names
+        assert "Macro & Policy Strategist" in rp_names
+        assert "After-Tax Switch & LTCG Engine" in rp_names
+        fd_obj = enriched_trail["final_decision"]
+        assert fd_obj["tone"] == "positive"
+        assert "SWAP" in fd_obj["badge"]
+        assert fd_obj["swap_context"]["role_in_swap"] == "best_replacement"
+        assert fd_obj["swap_context"]["counterpart_trading_symbol"] == "OLDCO"
+        assert fd_obj["swap_context"]["net_edge_inr"] == 25000.0
+
+        r_stock = client.get(f"/api/v2/stocks/{sym}")
+        assert r_stock.status_code == 200
+        dossier = r_stock.json()
+        trail = dossier["decision_trail"]
+        assert trail["symbol"] == sym
+        assert "final_decision" in trail
+        assert len(trail["committee_steps"]) == 5
+        assert trail["committee_steps"][0]["stage"] == 1
+        assert trail["committee_steps"][4]["stage"] == 5
+        assert all(s["mandate"] and isinstance(s["inputs_used"], list) for s in trail["committee_steps"])

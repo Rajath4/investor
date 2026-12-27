@@ -447,22 +447,37 @@ def fetch_screener_fundamentals(canon: str, ttl_seconds: int = 86400 * 3) -> dic
     return None
 
 
-def fetch_company_news_rss(canon: str, company_name: str, ttl_seconds: int = 21600) -> list[dict]:
-    """Fetch recent Indian financial news headlines via Google News RSS (free, cached 6h)."""
-    _, sym = canon.split(":", 1) if ":" in canon else ("NSE", canon)
-    cached = _disk_get("news_rss", sym, ttl_seconds=ttl_seconds)
-    if isinstance(cached, dict) and isinstance(cached.get("items"), list):
-        return cached["items"]
+def classify_catalyst_tags(items: list[dict]) -> list[str]:
+    """Deterministically tag news headlines with high-impact equity catalyst categories."""
+    if not items:
+        return []
+    blob = " | ".join(str(i.get("title") or "").lower() for i in items)
+    rules = [
+        ("Order Win", ("order", "contract", "bagged", "awarded", "tender", "l1 bidder", " mou ")),
+        ("Policy / PLI", ("pli", "government", "ministry", "budget", "subsidy", "cabinet", "tariff", "duty", "defence", "railway")),
+        ("Trade / Export", ("export", "fta", "trade deal", "usfda", "approval", "global deal", "bilateral")),
+        ("Earnings Beat", ("profit jump", "profit rises", "profit surges", "revenue surges", "record profit", "record revenue", "guidance", "upgrade", "strong q")),
+        ("Capex / M&A", ("capex", "plant", "facility", "acquires", "acquisition", "merger", "expansion", "joint venture", "capacity")),
+        ("Risk Alert", ("sebi", "penalty", "probe", "raid", "downgrade", "promoter sells", "pledge", "recall", "ban ", "fraud", "lawsuit", "loss widens")),
+    ]
+    tags: list[str] = []
+    for label, keywords in rules:
+        if any(kw in blob for kw in keywords):
+            tags.append(label)
+            if len(tags) >= 3:
+                break
+    return tags
 
-    query = f'"{company_name}" OR "{sym} share" NSE earnings OR order OR results'
+
+def _fetch_rss_query(query: str, limit: int = 6, timeout: float = 8.0) -> list[dict]:
     url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=en-IN&gl=IN&ceid=IN:en"
     items: list[dict] = []
     try:
-        with httpx.Client(timeout=8, follow_redirects=True) as client:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
             resp = client.get(url, headers={"User-Agent": USER_AGENT})
             if resp.status_code == 200:
                 root = ET.fromstring(resp.content)
-                for item in root.findall(".//item")[:6]:
+                for item in root.findall(".//item")[:limit]:
                     title = (item.findtext("title") or "").strip()
                     link = (item.findtext("link") or "").strip()
                     pub = (item.findtext("pubDate") or "").strip()
@@ -470,8 +485,74 @@ def fetch_company_news_rss(canon: str, company_name: str, ttl_seconds: int = 216
                         items.append({"title": title[:260], "url": link, "pub_date": pub})
     except Exception:
         pass
+    return items
+
+
+def fetch_company_news_rss(canon: str, company_name: str, ttl_seconds: int = 21600) -> list[dict]:
+    """Fetch recent Indian company catalysts (orders, policy, trade, earnings, risks) via Google News RSS."""
+    _, sym = canon.split(":", 1) if ":" in canon else ("NSE", canon)
+    cached = _disk_get("news_rss", sym, ttl_seconds=ttl_seconds)
+    if isinstance(cached, dict) and isinstance(cached.get("items"), list):
+        return cached["items"]
+
+    query = (
+        f'"{company_name}" OR "{sym} share" '
+        "(order OR contract OR policy OR PLI OR deal OR export OR USFDA OR acquisition OR earnings OR SEBI)"
+    )
+    items = _fetch_rss_query(query, limit=6, timeout=8.0)
     _disk_put("news_rss", sym, {"items": items})
     return items
+
+
+def fetch_india_macro_catalysts(ttl_seconds: int = 21600) -> dict:
+    """Fetch Indian govt policy, trade deals, tariffs, RBI/macro & sector leadership news (cached 6h)."""
+    cached = _disk_get("macro_rss", "india_catalysts", ttl_seconds=ttl_seconds)
+    if isinstance(cached, dict) and isinstance(cached.get("headlines"), list):
+        return cached
+
+    queries = {
+        "policy": "India government policy PLI capex defence infrastructure budget stock market when:14d",
+        "trade": "India trade deal FTA tariffs US China exports manufacturing sectors when:14d",
+        "macro": "RBI interest rate India GDP inflation rupee FII DII flows Nifty Sensex when:14d",
+        "sectors": "India stock market sector rally order book earnings defence EMS pharma metals when:14d",
+    }
+    buckets: dict[str, list[dict]] = {k: [] for k in queries}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {pool.submit(_fetch_rss_query, q, 5, 8.0): k for k, q in queries.items()}
+        for fut in as_completed(futs):
+            bkey = futs[fut]
+            try:
+                rows = fut.result() or []
+            except Exception:
+                rows = []
+            buckets[bkey] = [{**r, "bucket": bkey} for r in rows]
+
+    seen: set[str] = set()
+    headlines: list[dict] = []
+    # Interleave across buckets so every category is represented in top 16
+    for idx in range(5):
+        for bkey in ("policy", "trade", "macro", "sectors"):
+            rows = buckets.get(bkey) or []
+            if idx >= len(rows):
+                continue
+            item = rows[idx]
+            norm = re.sub(r"\W+", " ", item["title"].lower()).strip()[:60]
+            if norm and norm not in seen:
+                seen.add(norm)
+                headlines.append(item)
+                if len(headlines) >= 16:
+                    break
+        if len(headlines) >= 16:
+            break
+
+    payload = {
+        "fetched_at": stamp(),
+        "buckets": buckets,
+        "headlines": headlines,
+    }
+    if headlines:
+        _disk_put("macro_rss", "india_catalysts", payload)
+    return payload
 
 
 def ingest_fetched_bundle(session, canon: str, chart: dict | None, fund: dict | None, news: list[dict] | None) -> dict:

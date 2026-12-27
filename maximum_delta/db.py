@@ -113,7 +113,7 @@ def database(url):
         if raw_path:
             Path(raw_path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
     opts = (
-        {"connect_args": {"check_same_thread": False, "timeout": 15}}
+        {"connect_args": {"check_same_thread": False, "timeout": 20}}
         if url.startswith("sqlite")
         else {}
     )
@@ -126,7 +126,7 @@ def database(url):
             try:
                 connection.exec_driver_sql("PRAGMA journal_mode=WAL")
                 connection.exec_driver_sql("PRAGMA synchronous=NORMAL")
-                connection.exec_driver_sql("PRAGMA busy_timeout=5000")
+                connection.exec_driver_sql("PRAGMA busy_timeout=15000")
             except Exception:
                 pass
 

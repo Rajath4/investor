@@ -26,6 +26,9 @@ from .market_data import (
     USER_AGENT,
     _disk_get,
     _disk_put,
+    classify_catalyst_tags,
+    fetch_company_news_rss,
+    fetch_india_macro_catalysts,
     fetch_screener_fundamentals,
     fetch_yahoo_chart,
 )
@@ -156,15 +159,17 @@ def _num(v, default=0.0):
     return float(v) if isinstance(v, (int, float)) and math.isfinite(v) else default
 
 
-def _snapshot(item: dict, fetch_chart) -> dict | None:
+def _snapshot_with_reason(item: dict, fetch_chart) -> tuple[dict | None, str | None]:
     try:
         chart = fetch_chart(item["symbol"])
         bars = (chart or {}).get("bars") or []
+        if not bars:
+            return None, "no_data"
         if len(bars) < 120:
-            return None
+            return None, "insufficient_history"
         last = datetime.strptime(bars[-1]["date"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
         if (datetime.now(timezone.utc) - last).days > 10:
-            return None
+            return None, "stale_quote"
         feats = price_features([{"data": b} for b in bars])
         closes = [b["close"] for b in bars]
         feats["above_ma200"] = bool(len(closes) >= 200 and closes[-1] > float(np.mean(closes[-200:])))
@@ -175,11 +180,16 @@ def _snapshot(item: dict, fetch_chart) -> dict | None:
         is_etf = item["instrument_type"] == "etf"
         floor = MIN_TRADED_VALUE_ETF if is_etf else MIN_TRADED_VALUE_STOCK
         if _num(feats.get("average_traded_value")) < floor:
-            return None
-        return {"item": item, "feats": feats, "closes": closes, "name": chart.get("long_name")}
+            return None, "illiquid"
+        return {"item": item, "feats": feats, "closes": closes, "name": chart.get("long_name")}, None
     except Exception as exc:
         logger.debug("snapshot_failed sym=%s err=%s", item.get("symbol"), type(exc).__name__)
-        return None
+        return None, "error"
+
+
+def _snapshot(item: dict, fetch_chart) -> dict | None:
+    snap, _ = _snapshot_with_reason(item, fetch_chart)
+    return snap
 
 
 def _pre_scores(snaps: dict[str, dict]) -> dict[str, dict[str, float]]:
@@ -263,7 +273,17 @@ def _why_now(prof: dict, vals: dict, hkey: str = "1Y") -> str:
     return "; ".join(bits).capitalize() + "."
 
 
-def _pick_payload(sym: str, snap: dict, prof: dict, vals: dict, outlook: dict, fund_ok: bool, score: float, hkey: str) -> dict:
+def _pick_payload(
+    sym: str,
+    snap: dict,
+    prof: dict,
+    vals: dict,
+    outlook: dict,
+    fund_ok: bool,
+    score: float,
+    hkey: str,
+    score_breakdown: dict | None = None,
+) -> dict:
     row = outlook_row(outlook, hkey)
     item = snap["item"]
     return {
@@ -278,6 +298,7 @@ def _pick_payload(sym: str, snap: dict, prof: dict, vals: dict, outlook: dict, f
         "lenses": prof["lenses"],
         "why_now": _why_now(prof, vals, hkey),
         "score": round(score, 1),
+        "score_breakdown": score_breakdown,
         "horizon": hkey,
         "horizon_bear": row["bear"],
         "horizon_base": row["base"],
@@ -339,6 +360,76 @@ def _compute_market_pulse(snaps: dict[str, dict]) -> dict:
     }
 
 
+def _enrich_picks_with_news(picks: dict, focus: str, fetch_news_fn) -> dict:
+    """Fetch company-specific order, policy, trade & earnings news in parallel for the active timeframe."""
+    focus_list = (picks or {}).get(focus) or []
+    targets = {p["symbol"]: p.get("company_name") or p["trading_symbol"] for p in focus_list}
+    if not targets or fetch_news_fn is None:
+        return picks
+    news_by_sym: dict[str, list[dict]] = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {pool.submit(fetch_news_fn, sym, name): sym for sym, name in targets.items()}
+        for fut in as_completed(futs):
+            sym = futs[fut]
+            try:
+                news_by_sym[sym] = fut.result() or []
+            except Exception:
+                news_by_sym[sym] = []
+
+    out: dict[str, list[dict]] = {}
+    for hkey, lst in (picks or {}).items():
+        new_lst = []
+        for p in lst:
+            sym = p["symbol"]
+            if sym in news_by_sym:
+                items = news_by_sym[sym]
+                new_lst.append(
+                    {
+                        **p,
+                        "recent_news": items[:3],
+                        "catalyst_tags": classify_catalyst_tags(items),
+                    }
+                )
+            else:
+                new_lst.append(p)
+        out[hkey] = new_lst
+    return out
+
+
+def _attach_ai_vetting(picks: dict, memo: dict | None) -> dict:
+    """Merge AI Stock Picker verdicts (`Top Buy` / `Strong Buy` / `Watch` / `Avoid Trap`) into picks."""
+    if not memo:
+        return picks
+    vetted = {
+        str(v.get("trading_symbol") or "").upper(): v
+        for v in (memo.get("vetted_picks") or [])
+        if v.get("trading_symbol")
+    }
+    focus = memo.get("focus_horizon")
+    out: dict[str, list[dict]] = {}
+    for hkey, lst in (picks or {}).items():
+        new_lst = []
+        for p in lst:
+            clean = dict(p)
+            if focus is None or hkey == focus:
+                clean.pop("ai_verdict", None)
+                clean.pop("ai_conviction", None)
+                clean.pop("ai_thesis", None)
+                clean.pop("key_risk", None)
+                clean.pop("news_catalyst", None)
+            v = vetted.get(str(p.get("trading_symbol") or "").upper())
+            if v and (focus is None or hkey == focus):
+                clean["ai_verdict"] = v.get("ai_verdict")
+                clean["ai_conviction"] = v.get("ai_conviction")
+                clean["ai_thesis"] = v.get("ai_thesis")
+                clean["key_risk"] = v.get("key_risk")
+                if v.get("news_catalyst"):
+                    clean["news_catalyst"] = v.get("news_catalyst")
+            new_lst.append(clean)
+        out[hkey] = new_lst
+    return out
+
+
 # --------------------------------------------------------------------------- the scan
 def run_market_scan(
     session,
@@ -346,11 +437,15 @@ def run_market_scan(
     held_symbols: list[str],
     progress_cb=None,
     *,
+    focus_horizon: str | None = None,
     universe_loader=load_nifty500,
     fetch_chart=None,
     fetch_fund=fetch_screener_fundamentals,
+    fetch_news=fetch_company_news_rss,
+    fetch_macro=fetch_india_macro_catalysts,
     memo_fn=None,
 ) -> dict:
+    focus = focus_horizon or cfg.investment_horizon
     fetch_chart = fetch_chart or (lambda c: fetch_yahoo_chart(c, "3y", allow_fallback=False))
 
     def tick(pct, msg):
@@ -365,14 +460,23 @@ def run_market_scan(
 
     tick(12, f"Reading price history for {total} stocks & ETFs...")
     snaps: dict[str, dict] = {}
+    rejected_counts: dict[str, int] = {
+        "no_data": 0,
+        "insufficient_history": 0,
+        "stale_quote": 0,
+        "illiquid": 0,
+        "error": 0,
+    }
     done = 0
     with ThreadPoolExecutor(max_workers=10) as pool:
-        futures = {pool.submit(_snapshot, u, fetch_chart): u for u in universe}
+        futures = {pool.submit(_snapshot_with_reason, u, fetch_chart): u for u in universe}
         for fut in as_completed(futures):
             done += 1
-            snap = fut.result()
+            snap, reason = fut.result()
             if snap:
                 snaps[futures[fut]["symbol"]] = snap
+            elif reason:
+                rejected_counts[reason] = rejected_counts.get(reason, 0) + 1
             if done % 25 == 0 or done == total:
                 tick(12 + int(38 * done / total), f"Scanned prices {done}/{total} ({len(snaps)} liquid & usable)")
     if len(snaps) < 3:
@@ -384,7 +488,9 @@ def run_market_scan(
     shortlist: set[str] = set()
     for hkey in HORIZON_KEYS:
         ranked = sorted(snaps, key=lambda s: pre[s][hkey], reverse=True)
-        shortlist.update(ranked[:SHORTLIST_PER_HORIZON])
+        # Deeper fundamental shortlist for the active timeframe
+        limit = 34 if hkey == focus else 16
+        shortlist.update(ranked[:limit])
     shortlist.update(s for s, sn in snaps.items() if sn["item"]["instrument_type"] == "etf")
     shortlist.update(s for s in held_symbols if s in snaps)
 
@@ -424,65 +530,157 @@ def run_market_scan(
         }
 
     picks: dict[str, list[dict]] = {}
+    funnel_by_horizon: dict[str, dict] = {}
     for hkey in HORIZON_KEYS:
         eligible = {}
+        excluded_forensic: list[dict] = []
+        excluded_negative_base = 0
         for sym, c in cands.items():
             row = outlook_row(c["outlook"], hkey)
-            if c["prof"]["forensic"]["ruin_risk"] == "high" or row["base"] <= 0:
+            if c["prof"]["forensic"]["ruin_risk"] == "high":
+                if len(excluded_forensic) < 10:
+                    excluded_forensic.append(
+                        {
+                            "symbol": sym,
+                            "trading_symbol": c["snap"]["item"]["trading_symbol"],
+                            "flags": (c["prof"]["forensic"].get("flags") or [])[:2],
+                        }
+                    )
+                continue
+            if row["base"] <= 0:
+                excluded_negative_base += 1
                 continue
             eligible[sym] = row
+        strat = HORIZON_STRATEGY[hkey]
+        w = strat["weights"]
         if not eligible:
             picks[hkey] = []
+            funnel_by_horizon[hkey] = {
+                "strategy_name": strat["name"],
+                "weights": w,
+                "eligible_count": 0,
+                "excluded_forensic": excluded_forensic,
+                "excluded_negative_base": excluded_negative_base,
+                "sector_capped": [],
+                "selected_count": 0,
+            }
             continue
         base_rank = _pr({s: r["base"] for s, r in eligible.items()})
         sharpe_rank = _pr({s: r["base"] / max(1e-6, r["log_sd"]) for s, r in eligible.items()})
         quant_rank = _pr({s: cands[s]["prof"]["quant_score"] for s in eligible})
         pre_rank = _pr({s: pre[s][hkey] for s in eligible})
-        w = HORIZON_STRATEGY[hkey]["weights"]
         scored = []
+        breakdown_by_sym: dict[str, dict] = {}
         for s in eligible:
-            score = 100 * (
+            raw_score = 100 * (
                 w["base"] * base_rank[s]
                 + w["sharpe"] * sharpe_rank[s]
                 + w["quant"] * quant_rank[s]
                 + w["pre"] * pre_rank[s]
             )
+            score = raw_score
+            penalties: list[str] = []
             if not cands[s]["fund_ok"]:
                 score *= 0.85
+                penalties.append("Missing fundamentals (-15%)")
             if cands[s]["prof"]["reverse_dcf"]["label"] == "Priced for Perfection":
                 score *= 0.92
+                penalties.append("Priced for Perfection (-8%)")
             if cands[s]["prof"]["forensic"]["ruin_risk"] == "medium":
                 score *= 0.93
+                penalties.append("Medium forensic risk (-7%)")
             scored.append((score, s))
+            breakdown_by_sym[s] = {
+                "eligible_pool": len(eligible),
+                "raw_score": round(raw_score, 1),
+                "final_score": round(score, 1),
+                "base_rank": round(base_rank[s] * 100, 1),
+                "sharpe_rank": round(sharpe_rank[s] * 100, 1),
+                "quant_rank": round(quant_rank[s] * 100, 1),
+                "pre_rank": round(pre_rank[s] * 100, 1),
+                "weights": w,
+                "penalties": penalties,
+            }
         scored.sort(reverse=True)
-        chosen, per_sector = [], {}
+        chosen, per_sector, sector_capped = [], {}, []
         for score, s in scored:
             sector = cands[s]["snap"]["item"]["sector"]
             if per_sector.get(sector, 0) >= MAX_PER_SECTOR and cands[s]["snap"]["item"]["instrument_type"] != "etf":
+                if len(sector_capped) < 8:
+                    sector_capped.append(
+                        {
+                            "symbol": s,
+                            "trading_symbol": cands[s]["snap"]["item"]["trading_symbol"],
+                            "sector": sector,
+                            "score": round(score, 1),
+                        }
+                    )
                 continue
             per_sector[sector] = per_sector.get(sector, 0) + 1
             c = cands[s]
-            chosen.append(_pick_payload(s, c["snap"], c["prof"], c["vals"], c["outlook"], c["fund_ok"], score, hkey))
+            sb = {**breakdown_by_sym[s], "rank": len(chosen) + 1}
+            chosen.append(
+                _pick_payload(s, c["snap"], c["prof"], c["vals"], c["outlook"], c["fund_ok"], score, hkey, score_breakdown=sb)
+            )
             if len(chosen) >= PICKS_PER_HORIZON:
                 break
         picks[hkey] = chosen
+        funnel_by_horizon[hkey] = {
+            "strategy_name": strat["name"],
+            "weights": w,
+            "eligible_count": len(eligible),
+            "excluded_forensic": excluded_forensic,
+            "excluded_negative_base": excluded_negative_base,
+            "sector_capped": sector_capped,
+            "selected_count": len(chosen),
+        }
 
+    tick(88, "Checking latest Indian policy, trade & company order news...")
+    macro_catalysts = None
+    if fetch_macro is not None:
+        try:
+            macro_catalysts = fetch_macro()
+        except Exception as exc:
+            logger.debug("macro_catalysts_failed err=%s", type(exc).__name__)
+    picks = _enrich_picks_with_news(picks, focus, fetch_news)
+
+    funnel_trace = {
+        "universe_total": total,
+        "passed_liquidity_gate": len(snaps),
+        "rejected_counts": rejected_counts,
+        "shortlist_total": len(shortlist),
+        "fundamentals_attempted": len(need),
+        "fundamentals_ok": sum(1 for v in fund_by_sym.values() if v and v.get("ratios")),
+        "by_horizon": funnel_by_horizon,
+    }
+
+    pulse = _compute_market_pulse(snaps)
     result = {
         "run_id": f"scan-{uuid4().hex[:8]}",
         "generated_at": stamp(),
+        "focus_horizon": focus,
         "universe_size": total,
         "scanned_ok": len(snaps),
         "finalists": len(shortlist),
-        "market_pulse": _compute_market_pulse(snaps),
+        "funnel_trace": funnel_trace,
+        "market_pulse": pulse,
+        "macro_catalysts": macro_catalysts,
         "picks": picks,
         "memo": None,
         "ai_cost_inr": 0.0,
     }
     if memo_fn:
-        tick(93, "Writing the plain-English summary...")
+        tick(93, f"Running AI Stock Picker vetting for {focus}...")
         try:
-            memo, cost = memo_fn(session, picks)
+            try:
+                memo, cost = memo_fn(session, picks, pulse, macro_catalysts)
+            except TypeError:
+                try:
+                    memo, cost = memo_fn(session, picks, pulse)
+                except TypeError:
+                    memo, cost = memo_fn(session, picks)
             result["memo"], result["ai_cost_inr"] = memo, cost
+            result["picks"] = _attach_ai_vetting(picks, memo)
         except Exception as exc:
             logger.warning("finder_memo_failed err=%s", type(exc).__name__)
     saved = append(session, "market_finder_run", "latest", result, source="Market Finder (Nifty 500 + ETFs)")
@@ -490,6 +688,71 @@ def run_market_scan(
     tick(100, "Market scan complete")
     result["record_id"] = saved["id"]
     return result
+
+
+def reverify_market_scan_ai(
+    session,
+    cfg: AdvisorSettings,
+    *,
+    focus_horizon: str | None = None,
+    model_override: str | None = None,
+    thinking_level_override: str | None = None,
+    holdings_summary: list[dict] | None = None,
+    fetch_news=fetch_company_news_rss,
+    fetch_macro=fetch_india_macro_catalysts,
+    progress_cb=None,
+    transport=None,
+) -> dict:
+    """Fast AI-only re-vetting on the latest scanned picks using any selected model & thinking level."""
+    from .finder_memo import make_memo_fn
+
+    run = latest_run(session)
+    if not run:
+        raise ValueError("Run a Market Scan first before running AI Re-Verify.")
+    run = ensure_all_horizon_picks(run)
+    focus = focus_horizon or cfg.investment_horizon
+    chosen_model = model_override or cfg.gemini_deep_model
+
+    if progress_cb:
+        progress_cb(18, "Refreshing latest Indian policy, trade & company catalyst news...")
+    macro_catalysts = run.get("macro_catalysts")
+    if fetch_macro is not None:
+        try:
+            fresh_macro = fetch_macro()
+            if fresh_macro and fresh_macro.get("headlines"):
+                macro_catalysts = fresh_macro
+        except Exception as exc:
+            logger.debug("macro_refresh_failed err=%s", type(exc).__name__)
+    enriched_picks = _enrich_picks_with_news(run["picks"], focus, fetch_news)
+
+    if progress_cb:
+        progress_cb(45, f"Vetting {focus} picks with {chosen_model}...")
+    memo_fn = make_memo_fn(
+        cfg,
+        focus_horizon=focus,
+        model_override=model_override,
+        thinking_level_override=thinking_level_override,
+        holdings_summary=holdings_summary,
+        macro_catalysts=macro_catalysts,
+        transport=transport,
+    )
+    memo, cost = memo_fn(session, enriched_picks, run.get("market_pulse"), macro_catalysts)
+    updated = {
+        **run,
+        "macro_catalysts": macro_catalysts,
+        "picks": _attach_ai_vetting(enriched_picks, memo),
+        "memo": memo,
+        "ai_cost_inr": cost,
+        "focus_horizon": focus,
+        "ai_verified_at": stamp(),
+    }
+    updated.pop("record_id", None)
+    saved = append(session, "market_finder_run", "latest", updated, source=f"Market Finder AI ({chosen_model})")
+    session.commit()
+    if progress_cb:
+        progress_cb(100, "AI Re-Verify complete")
+    updated["record_id"] = saved["id"]
+    return updated
 
 
 def ensure_all_horizon_picks(run: dict) -> dict:
@@ -538,6 +801,19 @@ def ensure_all_horizon_picks(run: dict) -> dict:
             {
                 **item,
                 "score": round(sc, 1),
+                "score_breakdown": {
+                    "rank": len(chosen) + 1,
+                    "eligible_pool": len(eligible),
+                    "raw_score": round(sc, 1),
+                    "final_score": round(sc, 1),
+                    "base_rank": round(base_rank[s] * 100, 1),
+                    "sharpe_rank": round(sharpe_rank[s] * 100, 1),
+                    "quant_rank": round(quant_rank[s] * 100, 1),
+                    "pre_rank": round(pre_rank[s] * 100, 1),
+                    "weights": w,
+                    "penalties": [],
+                    "synthesized_from_pool": True,
+                },
                 "horizon": "3Y",
                 "horizon_bear": row["bear"],
                 "horizon_base": row["base"],
@@ -651,6 +927,8 @@ def build_swap_report(
                 swap_gain = max(0.0, swap_gross - deployable)
                 swap_net = swap_gross - tau_cand * swap_gain
                 net_edge = swap_net - keep_net
+                ai_v = c.get("ai_verdict")
+                ai_tier = {"Top Buy": 3, "Strong Buy": 2, "Watch": 0, "Avoid Trap": -1}.get(ai_v, 1)
                 options.append(
                     {
                         "candidate": c,
@@ -665,12 +943,28 @@ def build_swap_report(
                         "buy_notional_inr": buy_notional,
                         "keep_terminal_inr": round(keep_net, 0),
                         "swap_terminal_inr": round(swap_net, 0),
+                        "ai_verdict": ai_v,
+                        "ai_tier": ai_tier,
                         "cand_row": c_row,
                     }
                 )
-            options.sort(key=lambda o: o["net_edge_inr"], reverse=True)
-            best = options[0] if options else None
-            alternatives = options[1:3]
+            # Exclude AI-flagged "Avoid Trap" stocks when vetted alternatives exist
+            excluded_traps = [
+                {
+                    "symbol": o["candidate"]["symbol"],
+                    "trading_symbol": o["candidate"]["trading_symbol"],
+                    "ai_verdict": o["ai_verdict"],
+                    "ai_conviction": o["candidate"].get("ai_conviction"),
+                    "key_risk": o["candidate"].get("key_risk", ""),
+                }
+                for o in options
+                if o["ai_verdict"] == "Avoid Trap"
+            ]
+            non_traps = [o for o in options if o["ai_verdict"] != "Avoid Trap"]
+            ranked_pool = non_traps if non_traps else options
+            ranked_pool.sort(key=lambda o: (o["ai_tier"], o["net_edge_inr"]), reverse=True)
+            best = ranked_pool[0] if ranked_pool else None
+            alternatives = ranked_pool[1:3]
 
             def _fmt_opt(opt: dict) -> dict:
                 c = opt["candidate"]
@@ -697,6 +991,8 @@ def build_swap_report(
                     "buy_notional_inr": opt["buy_notional_inr"],
                     "keep_terminal_inr": opt["keep_terminal_inr"],
                     "swap_terminal_inr": opt["swap_terminal_inr"],
+                    "ai_verdict": c.get("ai_verdict"),
+                    "ai_conviction": c.get("ai_conviction"),
                 }
 
             verdict, reason = "KEEP", "No better idea clears the tax and charges."
@@ -750,6 +1046,8 @@ def build_swap_report(
                     },
                     "best": _fmt_opt(best) if best else None,
                     "alternatives": [_fmt_opt(a) for a in alternatives],
+                    "excluded_traps": excluded_traps,
+                    "evaluated_count": len(options),
                     "verdict": verdict,
                     "reason": reason,
                     "wait_days": cliff["days_to_ltcg"] if verdict == "WAIT_THEN_SWAP" else None,

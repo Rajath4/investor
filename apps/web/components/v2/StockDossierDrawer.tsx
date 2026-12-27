@@ -2,8 +2,10 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   ExternalLink,
+  GitBranch,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -27,6 +29,8 @@ import type {
 } from "../../lib/v2-types";
 import { formatINR, formatPct, v2Request } from "../../lib/v2-api";
 import { OutlookTable } from "./OutlookTable";
+import { EngineModeBadge } from "./EngineModeBadge";
+import { StockFinalisationSequence } from "./StockFinalisationSequence";
 import {
   GeminiModelOptGroups,
   THINKING_LEVEL_OPTIONS,
@@ -34,6 +38,7 @@ import {
 
 export function StockDossierDrawer({
   symbol,
+  initialTab = "outlook",
   activeHorizon = "3Y",
   geminiModels,
   defaultModel = "gemini-3.1-flash-lite",
@@ -43,6 +48,7 @@ export function StockDossierDrawer({
   onCompareInRadar,
 }: {
   symbol: string | null;
+  initialTab?: "outlook" | "trail" | "valuation" | "lots";
   activeHorizon?: HorizonWindow;
   geminiModels?: GeminiModelOption[];
   defaultModel?: string;
@@ -51,7 +57,7 @@ export function StockDossierDrawer({
   onUpdated: () => void;
   onCompareInRadar?: (challengerSymbol: string) => void;
 }) {
-  const [tab, setTab] = useState<"outlook" | "valuation" | "lots">("outlook");
+  const [tab, setTab] = useState<"outlook" | "trail" | "valuation" | "lots">(initialTab);
   const [data, setData] = useState<StockDossierPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -61,14 +67,14 @@ export function StockDossierDrawer({
 
   useEffect(() => {
     if (!symbol) return;
-    setTab("outlook");
+    setTab(initialTab || "outlook");
     setError("");
     setLoading(true);
     v2Request<StockDossierPayload>(`stocks/${encodeURIComponent(symbol)}`)
       .then(setData)
       .catch((e) => setError(e.message || "Failed to load stock details"))
       .finally(() => setLoading(false));
-  }, [symbol]);
+  }, [symbol, initialTab]);
 
   useEffect(() => {
     if (!symbol) return;
@@ -257,11 +263,12 @@ export function StockDossierDrawer({
           </div>
         </div>
 
-        {/* 3 Clean Tabs */}
-        <div className="flex gap-1.5 border-b border-slate-200 bg-white px-6 py-2">
+        {/* 4 Clean Tabs */}
+        <div className="flex flex-wrap gap-1.5 border-b border-slate-200 bg-white px-6 py-2">
           {(
             [
               ["outlook", "Outlook & Thesis"],
+              ["trail", "Decision Trail"],
               ["valuation", "Valuation & Chart"],
               [
                 "lots",
@@ -307,19 +314,25 @@ export function StockDossierDrawer({
                   <div className="space-y-4">
                     {/* Executive Verdict */}
                     <div className="rounded-xl border border-slate-200 bg-white p-4">
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700">
                           <Sparkles size={13} /> Summary Verdict
                         </span>
-                        <span className="text-[11px] font-medium text-slate-400">
-                          {thesis?.analysis_mode === "gemini_committee"
-                            ? `${thesis?.model_used || "Gemini AI"}${
-                                thesis?.thinking_level && thesis.thinking_level !== "off"
-                                  ? ` · ${thesis.thinking_level} thinking`
-                                  : ""
-                              }`
-                            : "Quant & Reverse-DCF"}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <EngineModeBadge
+                            mode={thesis?.analysis_mode === "gemini_committee" ? "ai" : "deterministic"}
+                            compact
+                          />
+                          <span className="text-[11px] font-medium text-slate-400">
+                            {thesis?.analysis_mode === "gemini_committee"
+                              ? `${thesis?.model_used || "Gemini AI"}${
+                                  thesis?.thinking_level && thesis.thinking_level !== "off"
+                                    ? ` · ${thesis.thinking_level} thinking`
+                                    : ""
+                                }`
+                              : "Quant & Reverse-DCF"}
+                          </span>
+                        </div>
                       </div>
                       <p className="text-sm font-bold text-slate-900">
                         {thesis?.one_line_verdict ||
@@ -334,6 +347,19 @@ export function StockDossierDrawer({
                       {thesis?.cio_note && (
                         <div className="mt-2.5 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
                           <strong>CIO Note:</strong> {thesis.cio_note}
+                        </div>
+                      )}
+                      {data.decision_trail && (
+                        <div className="mt-3 flex justify-end border-t border-slate-100 pt-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setTab("trail")}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700"
+                          >
+                            <GitBranch size={12} />
+                            View Decision Trail &amp; {data.decision_trail.ai_runs.length} AI Call(s)
+                            <ArrowRight size={11} />
+                          </button>
                         </div>
                       )}
                     </div>
@@ -417,6 +443,13 @@ export function StockDossierDrawer({
                   </div>
                 )}
 
+                {tab === "trail" && (
+                  <StockFinalisationSequence
+                    data={data}
+                    activeHorizon={activeHorizon}
+                  />
+                )}
+
                 {tab === "valuation" && (
                   <div className="space-y-4">
                     <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -465,9 +498,10 @@ export function StockDossierDrawer({
 
                     {prof?.reverse_dcf && (
                       <div className="rounded-xl border border-slate-200 bg-white p-4">
-                        <div className="mb-1.5 flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
                             What Growth Is Priced In (Reverse-DCF)
+                            <EngineModeBadge mode="deterministic" compact />
                           </span>
                           <span className="rounded-md bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-800">
                             {prof.reverse_dcf.label}
@@ -502,9 +536,10 @@ export function StockDossierDrawer({
                     )}
 
                     <div className="rounded-xl border border-slate-200 bg-white p-4">
-                      <div className="mb-3 flex items-center justify-between">
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
-                          <ShieldCheck size={14} /> Business Quality & Hygiene
+                          <ShieldCheck size={14} /> Business Quality &amp; Hygiene
+                          <EngineModeBadge mode="deterministic" compact />
                         </span>
                         {prof?.forensic && (
                           <span

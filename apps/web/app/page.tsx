@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Compass,
+  GitBranch,
   LayoutDashboard,
   MessageSquare,
   PieChart,
@@ -30,11 +31,13 @@ import {
 import { ActionCard } from "../components/v2/ActionCard";
 import { StockDossierDrawer } from "../components/v2/StockDossierDrawer";
 import { MarketFinderView } from "../components/v2/MarketFinderView";
+import { DecisionTrailView } from "../components/v2/DecisionTrailView";
 import { AdvisorHistoryView } from "../components/v2/AdvisorHistoryView";
 import { WealthTaxView } from "../components/v2/WealthTaxView";
 import { SettingsModal } from "../components/v2/SettingsModal";
+import { EngineModeBadge } from "../components/v2/EngineModeBadge";
 
-type WorkspaceTab = "desk" | "finder" | "advisor" | "wealth";
+type WorkspaceTab = "desk" | "finder" | "audit" | "advisor" | "wealth";
 
 const HORIZON_NAMES: Record<HorizonWindow, string> = {
   "3M": "3 Months",
@@ -46,6 +49,7 @@ const HORIZON_NAMES: Record<HorizonWindow, string> = {
 const WORKSPACES: { id: WorkspaceTab; label: string; icon: any }[] = [
   { id: "desk", label: "Portfolio", icon: LayoutDashboard },
   { id: "finder", label: "Market Finder", icon: Compass },
+  { id: "audit", label: "Decision Trail", icon: GitBranch },
   { id: "advisor", label: "Ask Advisor", icon: MessageSquare },
   { id: "wealth", label: "Tax & CSV", icon: PieChart },
 ];
@@ -64,6 +68,16 @@ export default function PersonalAdvisorApp() {
   );
   const [activeDossierSymbol, setActiveDossierSymbol] = useState<string | null>(
     null,
+  );
+  const [dossierInitialTab, setDossierInitialTab] = useState<
+    "outlook" | "trail" | "valuation" | "lots"
+  >("outlook");
+  const openDossier = useCallback(
+    (sym: string, initial: "outlook" | "trail" = "outlook") => {
+      setDossierInitialTab(initial);
+      setActiveDossierSymbol(sym);
+    },
+    [],
   );
   const [compareSeedSymbol, setCompareSeedSymbol] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -577,6 +591,15 @@ export default function PersonalAdvisorApp() {
                           <Sparkles size={12} className="text-emerald-400" />
                           Advisor Verdict
                         </span>
+                        <EngineModeBadge
+                          mode={
+                            (rev.ai_telemetry?.fresh_gemini_calls ?? 0) > 0 ||
+                            (rev.ai_telemetry?.cache_hits_zero_cost ?? 0) > 0
+                              ? "hybrid"
+                              : "deterministic"
+                          }
+                          compact
+                        />
                         <span className="text-xs text-slate-400">
                           Reviewed {formatRelativeTime(rev.event_time)}
                         </span>
@@ -597,6 +620,38 @@ export default function PersonalAdvisorApp() {
                           {rev.cio.executive_letter}
                         </p>
                       )}
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span className="font-bold uppercase tracking-wider text-slate-400">
+                          Roles Used:
+                        </span>
+                        {[
+                          ["Groww FIFO Engine", "emerald"],
+                          ["Quant & Forensic Engine", "emerald"],
+                          ["Materiality Cache", "emerald"],
+                          ["3-Role Research Committee", "indigo"],
+                          ["CIO", "indigo"],
+                          ["After-Tax Switch Engine", "emerald"],
+                        ].map(([lbl, tone]) => (
+                          <span
+                            key={lbl}
+                            className={`rounded-md border px-1.5 py-0.5 font-semibold ${
+                              tone === "indigo"
+                                ? "border-indigo-200 bg-indigo-50 text-indigo-800"
+                                : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                            }`}
+                          >
+                            {lbl}
+                          </span>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setTab("audit")}
+                          className="ml-1 inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 font-bold text-white hover:bg-indigo-700"
+                        >
+                          Inspect Decision Trail
+                          <ArrowUpRight size={10} />
+                        </button>
+                      </div>
                     </div>
 
                     {overview.schedule.is_due && (
@@ -749,7 +804,7 @@ export default function PersonalAdvisorApp() {
                         return (
                           <tr
                             key={h.symbol}
-                            onClick={() => setActiveDossierSymbol(h.symbol)}
+                            onClick={() => openDossier(h.symbol, "outlook")}
                             className="group cursor-pointer transition hover:bg-slate-50"
                           >
                             <td className="py-4 pr-3">
@@ -910,18 +965,26 @@ export default function PersonalAdvisorApp() {
           <MarketFinderView
             overview={overview}
             initialCompareChallenger={compareSeedSymbol}
-            onInspectSymbol={setActiveDossierSymbol}
+            onInspectSymbol={(sym) => openDossier(sym, "trail")}
             onRefresh={async () => {
               await loadOverview();
             }}
           />
         )}
 
-        {/* ==================== TAB 3: ASK ADVISOR ==================== */}
+        {/* ==================== TAB 3: DECISION TRAIL ==================== */}
+        {tab === "audit" && (
+          <DecisionTrailView
+            overview={overview}
+            onInspectSymbol={(sym) => openDossier(sym, "trail")}
+          />
+        )}
+
+        {/* ==================== TAB 4: ASK ADVISOR ==================== */}
         {tab === "advisor" && (
           <AdvisorHistoryView
             overview={overview}
-            onInspectSymbol={setActiveDossierSymbol}
+            onInspectSymbol={(sym) => openDossier(sym, "outlook")}
           />
         )}
 
@@ -929,7 +992,7 @@ export default function PersonalAdvisorApp() {
         {tab === "wealth" && (
           <WealthTaxView
             overview={overview}
-            onInspectSymbol={setActiveDossierSymbol}
+            onInspectSymbol={(sym) => openDossier(sym, "outlook")}
             onRefresh={async () => {
               await loadOverview();
             }}
@@ -939,6 +1002,7 @@ export default function PersonalAdvisorApp() {
 
       <StockDossierDrawer
         symbol={activeDossierSymbol}
+        initialTab={dossierInitialTab}
         activeHorizon={activeHorizon}
         geminiModels={overview.gemini_models}
         defaultModel={overview.settings.gemini_fast_model}

@@ -27,7 +27,13 @@ import type {
   MarketFinderPick,
   OverviewPayload,
   SwapRow,
+  ThinkingLevel,
 } from "../../lib/v2-types";
+import {
+  GeminiModelOptGroups,
+  THINKING_LEVEL_OPTIONS,
+} from "./GeminiModelOptions";
+import { EngineModeBadge } from "./EngineModeBadge";
 import {
   formatINR,
   formatPct,
@@ -35,6 +41,7 @@ import {
   formatSignedINR,
   runStreamedJob,
   v2Request,
+  watchJobById,
   type LiveProgressState,
 } from "../../lib/v2-api";
 
@@ -79,8 +86,11 @@ export function MarketFinderView({
     overview.settings.investment_horizon || "1Y",
   );
   const [customTicker, setCustomTicker] = useState("");
+  const [modelOverride, setModelOverride] = useState("");
+  const [thinkingOverride, setThinkingOverride] = useState("");
   const [ideaFilter, setIdeaFilter] = useState<"all" | "stocks" | "etfs" | "clean">("all");
   const [openAlts, setOpenAlts] = useState<Record<string, boolean>>({});
+  const [showMacroSources, setShowMacroSources] = useState(false);
   const compareRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -92,6 +102,11 @@ export function MarketFinderView({
   useEffect(() => {
     setSimResult(null);
   }, [horizon]);
+  const [scanNotice, setScanNotice] = useState<{
+    tone: "ok" | "warn";
+    text: string;
+  } | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [scanJob, setScanJob] = useState<LiveProgressState>({
     active: false,
     label: "",
@@ -99,6 +114,20 @@ export function MarketFinderView({
     message: "",
     steps: [],
   });
+  const reattachChecked = useRef(false);
+
+  useEffect(() => {
+    if (!scanJob.active) {
+      setElapsedSec(0);
+      return;
+    }
+    const base = scanJob.startedAt || Date.now();
+    setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    const id = setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [scanJob.active, scanJob.startedAt]);
 
   // Optional collapsible custom 2-stock comparator
   const [compareOpen, setCompareOpen] = useState(Boolean(initialCompareChallenger));
@@ -140,21 +169,99 @@ export function MarketFinderView({
     overview.settings.allow_etfs_and_cash,
   ]);
 
-  const handleScanMarket = async () => {
+  const handleScanComplete = useCallback(
+    (jobResult: any, fallbackLabel: string) => {
+      if (!jobResult) return;
+      if (jobResult.fallback_used) {
+        setScanNotice({
+          tone: "warn",
+          text: `Note: ${jobResult.requested_model || "Selected model"} was unavailable (${jobResult.fallback_reason || "quota or temporary error"}). Completed using ${jobResult.model_used || "fallback model"} instead.`,
+        });
+      } else if (jobResult.model_used) {
+        const costTxt =
+          jobResult.cost_inr != null && jobResult.cost_inr > 0
+            ? ` · ₹${Number(jobResult.cost_inr).toFixed(2)}`
+            : "";
+        setScanNotice({
+          tone: "ok",
+          text: `Done · ${jobResult.focus_horizon || horizon} picks updated using ${jobResult.model_used}${jobResult.thinking_level && jobResult.thinking_level !== "off" ? ` (${jobResult.thinking_level} thinking)` : ""}${costTxt}.`,
+        });
+      } else {
+        setScanNotice({
+          tone: "ok",
+          text: `${fallbackLabel} complete.`,
+        });
+      }
+    },
+    [horizon],
+  );
+
+  // Re-attach to any running background market scan if user switched tabs or reloaded
+  useEffect(() => {
+    if (reattachChecked.current) return;
+    reattachChecked.current = true;
+    v2Request<{ jobs: any[] }>("api/jobs?limit=5")
+      .then(async (res) => {
+        const running = (res.jobs || []).find(
+          (j) =>
+            j.kind === "v2_market_scan" &&
+            (j.status === "running" || j.status === "queued"),
+        );
+        if (!running) return;
+        setScanJob({
+          active: true,
+          jobId: running.id,
+          startedAt: Date.now(),
+          label: "Market Scan",
+          progress: running.progress ?? 10,
+          message: running.message || "Resuming background scan...",
+          steps: running.steps || [],
+        });
+        try {
+          const result = await watchJobById(running.id, "Market Scan", setScanJob);
+          await loadFinder();
+          await onRefresh();
+          handleScanComplete(result, "Market scan");
+        } catch (e: any) {
+          setError(e.message || "Background scan failed");
+        } finally {
+          setScanJob((prev) => ({ ...prev, active: false }));
+        }
+      })
+      .catch(() => {});
+  }, [handleScanComplete, loadFinder, onRefresh]);
+
+  const handleScanMarket = async (mode: "full" | "ai_only" = "full") => {
     setError("");
+    setScanNotice(null);
+    const label = mode === "ai_only" ? "AI Re-Verify" : "Market Scan";
     setScanJob({
       active: true,
-      label: "Market Scan",
+      startedAt: Date.now(),
+      label,
       progress: 5,
-      message: "Starting Nifty 500 + ETF market scan...",
+      message:
+        mode === "ai_only"
+          ? `Vetting ${horizon} picks with ${modelOverride || overview.settings.gemini_deep_model}...`
+          : `Starting ${horizon}-focused Nifty 500 + ETF scan...`,
       steps: [],
     });
     try {
-      await runStreamedJob("jobs/market-scan", {}, setScanJob);
+      const result = await runStreamedJob(
+        "jobs/market-scan",
+        {
+          horizon,
+          model: modelOverride || undefined,
+          thinking_level: (thinkingOverride || undefined) as ThinkingLevel | undefined,
+          mode,
+        },
+        setScanJob,
+      );
       await loadFinder();
       await onRefresh();
+      handleScanComplete(result, label);
     } catch (e: any) {
-      setError(e.message || "Market scan failed");
+      setError(e.message || (mode === "ai_only" ? "AI Re-Verify failed" : "Market scan failed"));
     } finally {
       setScanJob((prev) => ({ ...prev, active: false }));
     }
@@ -274,10 +381,23 @@ export function MarketFinderView({
               />
             </form>
 
+            {run && (
+              <button
+                type="button"
+                disabled={scanJob.active}
+                onClick={() => handleScanMarket("ai_only")}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-2xs hover:bg-slate-50"
+                title="Re-vet already scanned finalists for this timeframe using the selected AI model & thinking level"
+              >
+                <Sparkles size={14} className="text-emerald-600" />
+                AI Re-Verify ({horizon})
+              </button>
+            )}
+
             <button
               type="button"
               disabled={scanJob.active}
-              onClick={handleScanMarket}
+              onClick={() => handleScanMarket("full")}
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-700"
             >
               <RefreshCw
@@ -285,23 +405,68 @@ export function MarketFinderView({
                 className={scanJob.active ? "animate-spin" : ""}
               />
               {scanJob.active
-                ? "Scanning Market..."
+                ? scanJob.label === "AI Re-Verify"
+                  ? "Vetting Picks..."
+                  : "Scanning Market..."
                 : run
-                  ? "Re-Scan Market"
-                  : "Scan Whole Market (Nifty 500 + ETFs)"}
+                  ? `Re-Scan Market (${horizon})`
+                  : `Scan Whole Market (${horizon})`}
             </button>
           </div>
         </div>
 
+        {/* AI Stock Picker Model & Thinking Controls */}
+        <div className="mt-3 flex flex-wrap items-center gap-2.5 border-t border-slate-100 pt-3 text-[11px]">
+          <span className="font-bold text-slate-500 uppercase tracking-wider text-[10px]">
+            Market Discovery AI:
+          </span>
+          <label className="inline-flex items-center gap-1.5 text-slate-600">
+            <span className="font-semibold">Model</span>
+            <select
+              aria-label="Market Finder model"
+              value={modelOverride}
+              onChange={(e) => setModelOverride(e.target.value)}
+              className="max-w-[240px] rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800"
+            >
+              <option value="">
+                Default ({overview.settings.gemini_deep_model})
+              </option>
+              <GeminiModelOptGroups models={overview.gemini_models} />
+            </select>
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-slate-600">
+            <span className="font-semibold">Thinking</span>
+            <select
+              aria-label="Market Finder thinking level"
+              value={thinkingOverride}
+              onChange={(e) => setThinkingOverride(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800"
+            >
+              <option value="">
+                Default ({overview.settings.gemini_thinking_level || "off"})
+              </option>
+              {THINKING_LEVEL_OPTIONS.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="text-slate-400">
+            Deep scans prioritize the active <strong>{horizon}</strong> timeframe (34 finalists).
+          </span>
+        </div>
+
         {/* Live Scan Progress Bar */}
         {scanJob.active && (
-          <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
-            <div className="mb-1.5 flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-900">
+          <div className="mt-4 rounded-xl border border-emerald-300 bg-emerald-50/60 p-3.5">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-2 font-semibold text-slate-900">
+                <RefreshCw size={13} className="animate-spin text-emerald-700" />
                 {scanJob.message}
               </span>
-              <span className="font-bold text-emerald-700 tabular-nums">
-                {scanJob.progress}%
+              <span className="font-bold text-emerald-800 tabular-nums">
+                {scanJob.progress}% · {elapsedSec}s elapsed
               </span>
             </div>
             <div className="h-2 overflow-hidden rounded-full bg-white">
@@ -310,6 +475,36 @@ export function MarketFinderView({
                 style={{ width: `${Math.max(5, scanJob.progress)}%` }}
               />
             </div>
+            {scanJob.steps?.length > 0 && (
+              <div className="mt-2 space-y-0.5 text-[11px] text-slate-600">
+                {scanJob.steps.slice(-3).map((st, idx) => (
+                  <div key={idx} className="flex justify-between gap-2 tabular-nums">
+                    <span className="truncate">{st.message}</span>
+                    <span className="text-slate-400">{st.progress}%</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {scanNotice && !scanJob.active && (
+          <div
+            role="status"
+            className={`mt-4 flex items-start justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs font-medium ${
+              scanNotice.tone === "warn"
+                ? "border-amber-300 bg-amber-50 text-amber-950"
+                : "border-emerald-200 bg-emerald-50 text-emerald-900"
+            }`}
+          >
+            <span>{scanNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setScanNotice(null)}
+              className="shrink-0 font-bold opacity-70 hover:opacity-100"
+            >
+              ×
+            </button>
           </div>
         )}
 
@@ -409,10 +604,10 @@ export function MarketFinderView({
           </p>
           <button
             type="button"
-            onClick={handleScanMarket}
+            onClick={() => handleScanMarket("full")}
             className="mt-5 inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700"
           >
-            <Sparkles size={16} /> Scan Whole Market (Nifty 500 + ETFs)
+            <Sparkles size={16} /> Scan Whole Market ({horizon})
           </button>
         </section>
       )}
@@ -420,17 +615,81 @@ export function MarketFinderView({
       {/* PLAIN-ENGLISH MARKET NOTE */}
       {run?.memo && (
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-0.5 text-[11px] font-bold text-white">
-              <Sparkles size={11} className="text-emerald-400" /> Market Note
-            </span>
-            <span className="text-sm font-bold text-slate-900">
-              {run.memo.headline}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                <Sparkles size={11} className="text-emerald-400" /> Market Note
+              </span>
+              <EngineModeBadge mode={run.memo.mode === "gemini" ? "ai" : "deterministic"} compact />
+              <span className="text-sm font-bold text-slate-900">
+                {run.memo.headline}
+              </span>
+            </div>
+            {(run.memo.model_used || run.memo.focus_horizon) && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {run.memo.fallback_used && run.memo.requested_model && (
+                  <span
+                    className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-900"
+                    title={run.memo.fallback_reason || "Requested model unavailable"}
+                  >
+                    Fallback from {run.memo.requested_model}
+                  </span>
+                )}
+                <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600 tabular-nums">
+                  {run.memo.model_used === "local-quant"
+                    ? "Quant & Forensic Engine"
+                    : run.memo.model_used || "Quant & Forensic Engine"}
+                  {run.memo.thinking_level && run.memo.thinking_level !== "off"
+                    ? ` · ${run.memo.thinking_level} thinking`
+                    : ""}
+                  {run.memo.focus_horizon ? ` · ${run.memo.focus_horizon}` : ""}
+                  {run.memo.cost_inr != null && run.memo.cost_inr > 0
+                    ? ` · ₹${run.memo.cost_inr.toFixed(2)}`
+                    : ""}
+                </span>
+              </div>
+            )}
           </div>
           <p className="mt-2 text-sm leading-relaxed text-slate-600">
             {run.memo.by_horizon?.[horizon] || run.memo.summary}
           </p>
+          {run.memo.swap_verdict && (
+            <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs font-medium text-emerald-950">
+              <strong className="font-bold">Swap Verdict:</strong> {run.memo.swap_verdict}
+            </div>
+          )}
+          {((run.memo.macro_tailwinds && run.memo.macro_tailwinds.length > 0) ||
+            (run.memo.beneficiary_sectors && run.memo.beneficiary_sectors.length > 0)) && (
+            <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Policy, Trade & Market Drivers
+                </span>
+                {run.memo.beneficiary_sectors && run.memo.beneficiary_sectors.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {run.memo.beneficiary_sectors.map((sec) => (
+                      <span
+                        key={sec}
+                        className="rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-800"
+                      >
+                        {sec}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {run.memo.macro_tailwinds && run.memo.macro_tailwinds.length > 0 && (
+                <ul className="mt-2 space-y-1 text-[11px] leading-snug text-slate-700">
+                  {run.memo.macro_tailwinds.map((tw, i) => (
+                    <li key={i} className="flex gap-1.5">
+                      <span className="text-emerald-600 font-bold">•</span>
+                      <span>{tw}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           {run.memo.cautions?.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2">
               {run.memo.cautions.map((c, i) => (
@@ -443,6 +702,61 @@ export function MarketFinderView({
               ))}
             </div>
           )}
+          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5 text-[10px]">
+            <span className="font-bold uppercase tracking-wider text-slate-400">
+              Roles Used:
+            </span>
+            <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-800">
+              Quant &amp; Forensic Engine
+            </span>
+            {run.memo.mode === "gemini" &&
+              [
+                "Macro & Policy Strategist",
+                "Fundamental Screener",
+                "Risk & Trap Detector",
+                "Swap & Tax Strategist",
+              ].map((roleName) => (
+                <span
+                  key={roleName}
+                  className="rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-800"
+                >
+                  {roleName}
+                </span>
+              ))}
+            <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-800">
+              After-Tax Switch &amp; LTCG Engine
+            </span>
+          </div>
+          {run.macro_catalysts?.headlines && run.macro_catalysts.headlines.length > 0 && (
+            <div className="mt-3 border-t border-slate-100 pt-2.5">
+              <button
+                type="button"
+                onClick={() => setShowMacroSources((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 hover:text-slate-900"
+              >
+                {showMacroSources ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                Live News & Policy Sources ({run.macro_catalysts.headlines.length})
+              </button>
+              {showMacroSources && (
+                <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {run.macro_catalysts.headlines.map((h, hi) => (
+                    <a
+                      key={hi}
+                      href={h.url || "#"}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-700 hover:border-slate-300 hover:bg-white"
+                    >
+                      <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold uppercase text-slate-700">
+                        {h.bucket || "news"}
+                      </span>
+                      <span className="line-clamp-2 leading-snug">{h.title}</span>
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -451,8 +765,12 @@ export function MarketFinderView({
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="flex flex-wrap items-center gap-2 text-lg font-bold text-slate-900">
                 Swap Report · {HORIZON_TITLE[horizon]} View
+                <EngineModeBadge
+                  mode={run.memo?.mode === "gemini" ? "hybrid" : "deterministic"}
+                  compact
+                />
               </h2>
               <p className="text-xs text-slate-500">
                 Compares each holding against the strongest market replacement after exact FIFO capital gains tax and Groww charges.
@@ -736,11 +1054,15 @@ export function MarketFinderView({
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">
+              <h2 className="flex flex-wrap items-center gap-2 text-lg font-bold text-slate-900">
                 Top {filteredPicks.length} Ideas for Next {HORIZON_LONG[horizon]}
+                <EngineModeBadge
+                  mode={run.memo?.mode === "gemini" ? "hybrid" : "deterministic"}
+                  compact
+                />
               </h2>
               <p className="text-xs text-slate-500">
-                Click any row for full 1M–3Y outlook and Bull vs. Bear analysis.
+                Click any stock for its Decision Trail, per-call AI trace, and 1M–3Y outlook.
               </p>
             </div>
             {picks.length > 0 && (
@@ -783,14 +1105,14 @@ export function MarketFinderView({
               <table className="w-full text-left text-xs tabular-nums">
                 <thead>
                   <tr className="border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    <th className="pb-2.5 pr-3">Stock / ETF</th>
-                    <th className="pb-2.5 pr-3 text-right">Price</th>
-                    <th className="pb-2.5 pr-3 text-right">Worst</th>
-                    <th className="pb-2.5 pr-3 text-right">Likely</th>
-                    <th className="pb-2.5 pr-3 text-right">Best</th>
-                    <th className="pb-2.5 pr-3 text-right">Win %</th>
-                    <th className="pb-2.5 pr-3">Quality & Risk</th>
-                    <th className="pb-2.5 pr-3">Why Now</th>
+                    <th className="pb-2.5 pr-2">Stock / ETF</th>
+                    <th className="pb-2.5 pr-2 text-right">Price</th>
+                    <th className="pb-2.5 pr-2 text-right">Worst</th>
+                    <th className="pb-2.5 pr-2 text-right">Likely</th>
+                    <th className="pb-2.5 pr-2 text-right">Best</th>
+                    <th className="pb-2.5 pr-2 text-right">Win</th>
+                    <th className="pb-2.5 pr-2">Quality & Risk</th>
+                    <th className="pb-2.5 pr-2">AI Thesis / Why</th>
                     <th className="pb-2.5 text-right">Action</th>
                   </tr>
                 </thead>
@@ -801,8 +1123,8 @@ export function MarketFinderView({
                       onClick={() => onInspectSymbol(p.symbol)}
                       className="group cursor-pointer transition hover:bg-slate-50"
                     >
-                      <td className="py-3.5 pr-3">
-                        <div className="flex items-center gap-1.5">
+                      <td className="py-3 pr-2 align-top">
+                        <div className="flex flex-wrap items-center gap-1">
                           <span className="text-sm font-bold text-slate-900 group-hover:text-emerald-700">
                             {p.trading_symbol}
                           </span>
@@ -817,31 +1139,49 @@ export function MarketFinderView({
                             </span>
                           )}
                         </div>
-                        <div className="max-w-[190px] truncate text-[11px] text-slate-500">
-                          {p.company_name} · {p.sector}
+                        <div className="max-w-[155px] truncate text-[11px] text-slate-500">
+                          {p.company_name}
                         </div>
+                        {p.ai_verdict && (
+                          <div className="mt-1">
+                            <span
+                              className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                p.ai_verdict === "Top Buy"
+                                  ? "bg-emerald-600 text-white"
+                                  : p.ai_verdict === "Strong Buy"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : p.ai_verdict === "Avoid Trap"
+                                      ? "bg-rose-100 text-rose-800"
+                                      : "bg-slate-200 text-slate-700"
+                              }`}
+                            >
+                              {p.ai_verdict}
+                              {p.ai_conviction != null ? ` ${p.ai_conviction.toFixed(1)}` : ""}
+                            </span>
+                          </div>
+                        )}
                       </td>
-                      <td className="py-3.5 pr-3 text-right font-semibold text-slate-900">
+                      <td className="py-3 pr-2 text-right align-top font-semibold text-slate-900 whitespace-nowrap">
                         {formatINR(p.price)}
                       </td>
-                      <td className="py-3.5 pr-3 text-right font-semibold text-rose-600">
+                      <td className="py-3 pr-2 text-right align-top font-semibold text-rose-600 whitespace-nowrap">
                         {formatPct(p.horizon_bear, true, 0)}
                       </td>
-                      <td className="py-3.5 pr-3 text-right font-bold text-slate-900">
+                      <td className="py-3 pr-2 text-right align-top font-bold text-slate-900 whitespace-nowrap">
                         {formatPct(p.horizon_base, true, 0)}
                       </td>
-                      <td className="py-3.5 pr-3 text-right font-semibold text-emerald-700">
+                      <td className="py-3 pr-2 text-right align-top font-semibold text-emerald-700 whitespace-nowrap">
                         {formatPct(p.horizon_bull, true, 0)}
                       </td>
-                      <td className="py-3.5 pr-3 text-right">
-                        <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-800">
+                      <td className="py-3 pr-2 text-right align-top whitespace-nowrap">
+                        <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-800">
                           {Math.round(p.prob_gain * 100)}%
                         </span>
                       </td>
-                      <td className="py-3.5 pr-3">
+                      <td className="py-3 pr-2 align-top">
                         <div className="flex flex-wrap gap-1 text-[10px]">
                           <span
-                            className={`rounded px-1.5 py-0.5 font-semibold ${
+                            className={`rounded px-1.5 py-0.5 font-semibold whitespace-nowrap ${
                               p.forensic.badge === "Clean"
                                 ? "bg-emerald-50 text-emerald-700"
                                 : "bg-amber-50 text-amber-800"
@@ -853,24 +1193,63 @@ export function MarketFinderView({
                             {p.reverse_dcf.label}
                           </span>
                         </div>
-                        <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-slate-500">
+                        <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-slate-500">
                           {p.roce != null && p.roce > 0 && (
                             <span>ROCE {(p.roce * 100).toFixed(0)}%</span>
                           )}
                           {(p.pe ?? p.reverse_dcf?.pe) != null && (
-                            <span>P/E {Number(p.pe ?? p.reverse_dcf.pe).toFixed(1)}</span>
+                            <span>P/E {Number(p.pe ?? p.reverse_dcf.pe).toFixed(0)}</span>
                           )}
                           {p.max_drawdown != null && (
                             <span>Drop {(p.max_drawdown * 100).toFixed(0)}%</span>
                           )}
                         </div>
+                        {p.catalyst_tags && p.catalyst_tags.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {p.catalyst_tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                  tag === "Risk Alert"
+                                    ? "bg-rose-50 text-rose-700 border border-rose-200"
+                                    : "bg-sky-50 text-sky-800 border border-sky-200"
+                                }`}
+                              >
+                                {tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </td>
-                      <td className="py-3.5 pr-3">
-                        <div className="max-w-[260px] text-slate-600">
-                          {p.why_now}
+                      <td className="py-3 pr-2 align-top">
+                        <div className="min-w-[140px] max-w-[210px] text-[11px] leading-snug text-slate-600">
+                          {p.ai_thesis || p.why_now}
                         </div>
+                        {p.news_catalyst &&
+                          p.news_catalyst.toLowerCase() !== "no major fresh headline" && (
+                            <div className="mt-1 max-w-[210px] text-[10px] font-medium text-sky-800">
+                              Catalyst: {p.news_catalyst}
+                            </div>
+                          )}
+                        {p.key_risk && (
+                          <div className="mt-1 max-w-[210px] text-[10px] font-medium text-rose-600/90">
+                            Risk: {p.key_risk}
+                          </div>
+                        )}
+                        {p.recent_news?.[0]?.title && p.recent_news[0].url && (
+                          <a
+                            href={p.recent_news[0].url}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-1 block max-w-[210px] truncate text-[10px] text-slate-400 underline hover:text-slate-700"
+                            title={p.recent_news[0].title}
+                          >
+                            {p.recent_news[0].title}
+                          </a>
+                        )}
                       </td>
-                      <td className="py-3.5 text-right">
+                      <td className="py-3 text-right align-top whitespace-nowrap">
                         <button
                           type="button"
                           onClick={(e) => {

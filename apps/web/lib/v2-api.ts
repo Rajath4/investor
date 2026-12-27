@@ -27,95 +27,73 @@ export async function v2Request<T = any>(
 
 export type LiveProgressState = {
   active: boolean;
+  jobId?: string;
+  startedAt?: number;
   label: string;
   progress: number;
   message: string;
   steps: { time: string; progress: number; message: string }[];
 };
 
-export function runStreamedJob(
+export async function watchJobById(
+  jobId: string,
+  label: string,
+  onProgress: (state: LiveProgressState) => void,
+  startedAt: number = Date.now(),
+): Promise<any> {
+  // Poll JSON directly every 600ms instead of SSE so Next.js dev proxy never buffers progress ticks
+  for (let i = 0; i < 400; i++) {
+    try {
+      const polled = await v2Request<any>(`api/jobs/${encodeURIComponent(jobId)}`);
+      const isRunning = polled.status === "running" || polled.status === "queued";
+      onProgress({
+        active: isRunning,
+        jobId,
+        startedAt,
+        label: label || polled.kind || "Background Job",
+        progress: polled.progress ?? (isRunning ? 10 : 100),
+        message: polled.message || (isRunning ? "Working..." : "Completed"),
+        steps: polled.steps || [],
+      });
+      if (polled.status === "done") {
+        return polled.result;
+      }
+      if (polled.status === "failed") {
+        throw new Error(polled.error || polled.message || "Background job failed");
+      }
+    } catch (err: any) {
+      if (err instanceof Error && err.message && !err.message.toLowerCase().includes("fetch")) {
+        // Re-throw explicit job failure errors immediately
+        if (err.message !== "Job not found") {
+          throw err;
+        }
+      }
+    }
+    await new Promise((r) => setTimeout(r, 600));
+  }
+  throw new Error("Background operation timed out after 4 minutes");
+}
+
+export async function runStreamedJob(
   launchPath: string,
   body: unknown,
   onProgress: (state: LiveProgressState) => void,
 ): Promise<any> {
-  return new Promise(async (resolve, reject) => {
-    try {
-      const job = await v2Request<{ id: string; kind: string; message: string }>(
-        launchPath,
-        { method: "POST", body },
-      );
-      onProgress({
-        active: true,
-        label: job.kind,
-        progress: 5,
-        message: job.message || "Starting...",
-        steps: [],
-      });
-
-      const es = new EventSource(`/api/jobs/${encodeURIComponent(job.id)}/stream`);
-      let finished = false;
-
-      es.onmessage = (ev) => {
-        try {
-          const parsed = JSON.parse(ev.data);
-          onProgress({
-            active: parsed.status === "running" || parsed.status === "queued",
-            label: parsed.kind || job.kind,
-            progress: parsed.progress ?? 20,
-            message: parsed.message || "Working...",
-            steps: parsed.steps || [],
-          });
-          if (parsed.status === "done") {
-            finished = true;
-            es.close();
-            resolve(parsed.result);
-          } else if (parsed.status === "failed" || parsed.error) {
-            finished = true;
-            es.close();
-            reject(new Error(parsed.error || parsed.message || "Operation failed"));
-          }
-        } catch (err) {
-          finished = true;
-          es.close();
-          reject(err);
-        }
-      };
-
-      es.onerror = async () => {
-        if (finished) return;
-        es.close();
-        // Poll fallback if SSE connection drops (up to ~4 min for full Nifty 500 scans)
-        for (let i = 0; i < 240; i++) {
-          await new Promise((r) => setTimeout(r, 1000));
-          try {
-            const polled = await v2Request<any>(`api/jobs/${encodeURIComponent(job.id)}`);
-            onProgress({
-              active: polled.status === "running" || polled.status === "queued",
-              label: polled.kind || job.kind,
-              progress: polled.progress ?? 50,
-              message: polled.message || "Working...",
-              steps: polled.steps || [],
-            });
-            if (polled.status === "done") {
-              finished = true;
-              resolve(polled.result);
-              return;
-            }
-            if (polled.status === "failed") {
-              finished = true;
-              reject(new Error(polled.error || "Job failed"));
-              return;
-            }
-          } catch {
-            // Transient poll blip; keep retrying until timeout
-          }
-        }
-        reject(new Error("Background operation timed out"));
-      };
-    } catch (err) {
-      reject(err);
-    }
+  const startedAt = Date.now();
+  const job = await v2Request<{ id: string; kind: string; message: string }>(
+    launchPath,
+    { method: "POST", body },
+  );
+  onProgress({
+    active: true,
+    jobId: job.id,
+    startedAt,
+    label: job.kind,
+    progress: 5,
+    message: job.message || "Starting...",
+    steps: [],
   });
+  return watchJobById(job.id, job.kind, onProgress, startedAt);
 }
 
 export function formatINR(value: number | null | undefined, compact = false): string {

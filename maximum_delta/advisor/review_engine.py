@@ -12,7 +12,7 @@ from .committee import (
     monthly_ai_spend_usd,
     synthesize_cio_portfolio,
 )
-from .market_data import refresh_universe_data
+from .market_data import fetch_india_macro_catalysts, refresh_universe_data
 from .quant_brain import scan_universe
 from .outlook import build_outlook
 from .settings_store import (
@@ -173,6 +173,14 @@ def run_full_advisor_review(
         r["data"] for r in records(session, "advisor_action_response")[-15:]
     ]
 
+    macro_headlines = []
+    if refresh_market and trigger in ("manual", "scheduled"):
+        try:
+            macro_data = fetch_india_macro_catalysts()
+            macro_headlines = (macro_data or {}).get("headlines") or []
+        except Exception as exc:
+            logger.debug("cio_macro_news_skipped err=%s", type(exc).__name__)
+
     if progress_cb:
         progress_cb(80, "Chief Investment Officer synthesizing holistic portfolio strategy...")
     cio_memo, cio_meta = synthesize_cio_portfolio(
@@ -183,6 +191,7 @@ def run_full_advisor_review(
         dossiers=dossiers,
         user_overrides=user_overrides,
         cfg=cfg,
+        macro_headlines=macro_headlines,
         transport=transport,
     )
     review_cost_usd += float(cio_meta.get("cost_usd") or 0.0)
