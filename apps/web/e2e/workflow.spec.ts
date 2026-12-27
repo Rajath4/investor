@@ -119,8 +119,17 @@ test("sourced import, opportunity, evidence, research and manual decision approv
   await expect(page.getByTestId("displayed-plan")).toContainText(newest!);
 
   await expect(
+    page.getByRole("heading", { name: "Mandate & risk budget" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Aggressive growth is allowed only inside these limits."),
+  ).toBeVisible();
+  await expect(
     page.getByText("Target portfolio & recommended actions"),
   ).toBeVisible();
+  expect((await request.get("/api/policy")).ok()).toBeTruthy();
+  expect((await request.get("/api/risk")).ok()).toBeTruthy();
+  expect((await request.get("/api/tax-summary")).ok()).toBeTruthy();
   await page
     .getByRole("button", { name: "Approve for manual execution" })
     .click();

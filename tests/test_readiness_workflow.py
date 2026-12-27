@@ -366,7 +366,8 @@ def test_complete_research_to_approval_pipeline_with_mock_provider(
         )
 
     router = ModelRouter(
-        Settings(ai_providers=[provider()]), httpx.MockTransport(handler)
+        Settings(ai_providers=[provider()], research_mode="full"),
+        httpx.MockTransport(handler),
     )
     result = research(session, "TEST", router)
     assert result["data"]["status"] == "complete"

@@ -1,8 +1,10 @@
 # Local setup
 
-Run the root README's five setup commands. The default PostgreSQL database is `maximum_delta` on localhost:5432. Docker's named volume preserves data across restarts. Do not run `docker compose down -v` unless intentionally deleting your data.
+Fastest: copy `.env.example` to `.env` if needed, then run `make docker-up`. The complete stack (Next.js, FastAPI, PostgreSQL) runs in Docker with healthchecks and automatic migrations; open `http://localhost:3000`. Docker publishes to `127.0.0.1` by default and preserves database data in a named volume. Do not run `docker compose down -v` unless intentionally deleting your data.
 
-The backend reads root `.env`. The frontend's default proxy uses port 8000; if changing it, export `API_ORIGIN` before launching the frontend or put it in `apps/web/.env.local`. API origin controls permit default localhost ports only.
+For manual development, run the root README's five setup commands. The default PostgreSQL database is `maximum_delta` on localhost:5432.
+
+The backend reads root `.env`. The frontend's default proxy uses port 8000; if changing it, export `API_ORIGIN` before launching the frontend or put it in `apps/web/.env.local`. API origin controls permit default localhost ports only. The Docker web build bakes `API_ORIGIN=http://api:8000` at build time.
 
 `make dev` starts both processes; Ctrl-C stops the API and frontend. Start them separately for debugging:
 

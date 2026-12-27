@@ -1,10 +1,121 @@
-"""Read-only broker boundary. This module deliberately exposes no order placement."""
+"""Read-only broker boundary with hot-reloadable token manager & structured breaks.
 
-from typing import Protocol
+This module deliberately exposes NO order placement.
+"""
+
+from datetime import datetime, timedelta, timezone
 import math
+import os
+from pathlib import Path
+import threading
+import time
+from typing import Protocol
+from zoneinfo import ZoneInfo
 from .config import settings
-from .db import append, stamp, lock_portfolio, digest
+from .db import append, stamp, lock_portfolio, digest, records
 from .portfolio import portfolio
+
+_TOKEN_LOCK = threading.RLock()
+_RUNTIME_TOKEN: dict = {"token": "", "expires_at": ""}
+
+
+def next_groww_expiry_iso(from_dt: datetime | None = None) -> str:
+    """Groww daily access tokens typically expire at 06:00 IST the next morning."""
+    ist = ZoneInfo("Asia/Kolkata")
+    now_ist = (from_dt or datetime.now(timezone.utc)).astimezone(ist)
+    exp = now_ist.replace(hour=6, minute=0, second=0, microsecond=0)
+    if exp <= now_ist:
+        exp += timedelta(days=1)
+    return exp.astimezone(timezone.utc).isoformat()
+
+
+def active_groww_token() -> tuple[str, str]:
+    """Return (token, expires_at_iso) preferring runtime hot-reloaded token."""
+    with _TOKEN_LOCK:
+        if _RUNTIME_TOKEN["token"]:
+            return _RUNTIME_TOKEN["token"], _RUNTIME_TOKEN["expires_at"]
+    return settings.groww_access_token, getattr(settings, "groww_token_expires_at", "")
+
+
+def token_status() -> dict:
+    tok, exp = active_groww_token()
+    configured = bool(tok)
+    expired = False
+    remaining_minutes = None
+    if configured and exp:
+        try:
+            exp_dt = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+            delta = (exp_dt - datetime.now(timezone.utc)).total_seconds()
+            remaining_minutes = max(0, int(delta // 60))
+            expired = delta <= 0
+        except ValueError:
+            pass
+    return {
+        "configured": configured,
+        "expires_at": exp or None,
+        "expired": expired,
+        "remaining_minutes": remaining_minutes,
+        "storage": _secret_storage_mode(),
+    }
+
+
+def _secret_storage_mode() -> str:
+    try:
+        import keyring  # noqa: F401
+
+        return "os_keyring"
+    except Exception:
+        return "env_0600"
+
+
+def set_groww_token(token: str, expires_at: str | None = None, persist: bool = True) -> dict:
+    """Hot-reload Groww access token into memory and persist securely (keyring or 0o600 .env)."""
+    cleaned = (token or "").strip()
+    if not cleaned:
+        raise ValueError("Token cannot be empty")
+    exp = stamp(expires_at) if expires_at else next_groww_expiry_iso()
+    with _TOKEN_LOCK:
+        _RUNTIME_TOKEN["token"] = cleaned
+        _RUNTIME_TOKEN["expires_at"] = exp
+    settings.groww_access_token = cleaned
+    settings.groww_token_expires_at = exp
+    if persist:
+        _persist_token(cleaned, exp)
+    return token_status()
+
+
+def _persist_token(token: str, expires_at: str):
+    try:
+        import keyring
+
+        keyring.set_password("maximum_delta", "groww_access_token", token)
+        keyring.set_password("maximum_delta", "groww_token_expires_at", expires_at)
+        return
+    except Exception:
+        pass
+    env_path = Path(".env")
+    lines = env_path.read_text().splitlines() if env_path.exists() else []
+    updates = {
+        "GROWW_ACCESS_TOKEN": token,
+        "GROWW_TOKEN_EXPIRES_AT": expires_at,
+    }
+    found = set()
+    new_lines = []
+    for line in lines:
+        key = line.split("=", 1)[0].strip() if "=" in line else ""
+        if key in updates:
+            new_lines.append(f"{key}={updates[key]}")
+            found.add(key)
+        else:
+            new_lines.append(line)
+    for k, v in updates.items():
+        if k not in found:
+            new_lines.append(f"{k}={v}")
+    env_path.write_text("\n".join(new_lines) + "\n")
+    try:
+        os.chmod(env_path, 0o600)
+    except OSError:
+        pass
 
 
 class Broker(Protocol):
@@ -23,9 +134,10 @@ class GrowwBroker:
         if client:
             self.client = client
         else:
-            token = token or settings.groww_access_token
+            tok, _ = active_groww_token()
+            token = token or tok
             if not token:
-                raise ValueError("Configure GROWW_ACCESS_TOKEN in .env before syncing")
+                raise ValueError("Configure GROWW_ACCESS_TOKEN in Settings or .env before syncing")
             from growwapi import GrowwAPI
 
             self.client = GrowwAPI(token)
@@ -42,13 +154,16 @@ class GrowwBroker:
             raise ValueError("Groww position response is incomplete")
         return response["positions"]
 
-    def get_orders(self):
+    def get_orders(self, max_pages: int = 10, max_seconds: float = 15.0):
         orders = []
         seen = set()
+        deadline = time.monotonic() + max_seconds
         for segment in ("CASH", "FNO"):
-            for page in range(100):
+            for page in range(max_pages):
+                if time.monotonic() > deadline:
+                    raise ValueError("Groww order sync timed out; retry when API is responsive")
                 response = self.client.get_order_list(
-                    segment=segment, page=page, page_size=25, timeout=10
+                    segment=segment, page=page, page_size=25, timeout=min(10, max(1, deadline - time.monotonic()))
                 )
                 if not isinstance(response, dict) or not isinstance(
                     response.get("order_list"), list
@@ -71,7 +186,6 @@ class GrowwBroker:
 
     def get_available_cash(self):
         response = self.client.get_available_margin_details(timeout=10)
-        # Never count collateral or leverage as entrusted cash.
         clear = float(response["clear_cash"])
         available = float(response["equity_margin_details"]["cnc_balance_available"])
         if not all(math.isfinite(value) and value >= 0 for value in (clear, available)):
@@ -98,8 +212,58 @@ class GrowwBroker:
         )
 
 
+def build_bootstrap_draft(session, broker) -> dict:
+    """Fetch current Groww holdings + cash and produce an editable draft opening ledger."""
+    holdings = broker.get_holdings()
+    cash = broker.get_available_cash()
+    canonical = {r["data"]["isin"]: r["key"] for r in records(session, "instrument")}
+    instruments = []
+    draft_trades = []
+    ts = stamp()
+    for h in holdings:
+        sym = h["trading_symbol"].upper()
+        isin = h["isin"].upper()
+        exchange = h.get("exchange", "NSE").upper()
+        if exchange not in ("NSE", "BSE"):
+            exchange = "NSE"
+        canon = canonical.get(isin, f"{exchange}:{sym}")
+        if isin not in canonical:
+            instruments.append(
+                {
+                    "key": canon,
+                    "isin": isin,
+                    "symbol": sym,
+                    "exchange": exchange,
+                    "company_name": h.get("company_name") or sym,
+                    "instrument_type": "equity",
+                    "listing_date": "2000-01-01",
+                }
+            )
+        qty = float(h["quantity"])
+        avg_p = float(h["average_price"])
+        if qty > 0 and avg_p > 0:
+            draft_trades.append(
+                {
+                    "reference": f"groww-bootstrap:{canon}",
+                    "type": "buy",
+                    "symbol": canon,
+                    "quantity": qty,
+                    "price": avg_p,
+                    "fee": 0.0,
+                    "timestamp": ts,
+                    "note": "Adjust acquisition date to actual purchase date for exact STCG/LTCG tax.",
+                }
+            )
+    total_cost = sum(t["quantity"] * t["price"] for t in draft_trades)
+    return {
+        "cash": cash,
+        "estimated_opening_contribution": round(total_cost + cash, 2),
+        "new_instruments": instruments,
+        "draft_trades": draft_trades,
+    }
+
+
 def reconcile(session, broker):
-    # Fetch everything before persisting. An incomplete fetch never replaces known state.
     holdings = broker.get_holdings()
     positions = broker.get_positions()
     orders = broker.get_orders()
@@ -135,37 +299,69 @@ def reconcile(session, broker):
     lock_portfolio(session)
     state = portfolio(session)
     local = {h["symbol"]: h for h in state["holdings"]}
-    from .db import records
-
     canonical = {r["data"]["isin"]: r["key"] for r in records(session, "instrument")}
     normalized = []
     issues = []
+    breaks = []
     terminal = {"REJECTED", "FAILED", "CANCELLED", "COMPLETED", "EXECUTED"}
     for order in orders:
         if not isinstance(order, dict):
             raise ValueError("Invalid broker order")
         if order.get("order_status") not in terminal:
-            issues.append(
-                "Broker has pending or unsettled orders; resolve them before allocation"
+            msg = "Broker has pending or unsettled orders; resolve them before allocation"
+            issues.append(msg)
+            breaks.append(
+                {
+                    "code": "pending_order",
+                    "symbol": order.get("trading_symbol", ""),
+                    "field": "order_status",
+                    "local": None,
+                    "broker": order.get("order_status"),
+                    "severity": "blocker",
+                    "suggested_fix": "Wait for settlement or cancel open order in Groww, then sync again.",
+                }
             )
             break
+    lock_fields = (
+        "pledge_quantity",
+        "demat_locked_quantity",
+        "groww_locked_quantity",
+        "repledge_quantity",
+        "t1_quantity",
+    )
     for holding in holdings:
-        if any(
-            float(holding.get(field, 0)) > 0
-            for field in (
-                "pledge_quantity",
-                "demat_locked_quantity",
-                "groww_locked_quantity",
-                "repledge_quantity",
-                "t1_quantity",
-            )
-        ):
-            issues.append(
+        nonzero = [f for f in lock_fields if float(holding.get(f, 0)) > 0]
+        if nonzero:
+            msg = (
                 f"{holding['trading_symbol']}: locked, pledged or unsettled holdings require reconciliation"
             )
+            issues.append(msg)
+            for f in nonzero:
+                breaks.append(
+                    {
+                        "code": "locked_or_unsettled",
+                        "symbol": holding["trading_symbol"],
+                        "field": f,
+                        "local": 0,
+                        "broker": float(holding.get(f, 0)),
+                        "severity": "warning",
+                        "suggested_fix": f"Resolve {f} before selling or allocating {holding['trading_symbol']}.",
+                    }
+                )
         key = canonical.get(holding["isin"])
         if not key:
             issues.append(f"Import security master for ISIN {holding['isin']}")
+            breaks.append(
+                {
+                    "code": "missing_instrument",
+                    "symbol": holding["trading_symbol"],
+                    "field": "isin",
+                    "local": None,
+                    "broker": holding["isin"],
+                    "severity": "blocker",
+                    "suggested_fix": "Run Groww Bootstrap or import security master metadata.",
+                }
+            )
             key = holding["trading_symbol"]
         normalized.append(
             dict(
@@ -178,21 +374,50 @@ def reconcile(session, broker):
     if len(broker_map) != len(normalized):
         raise ValueError("Duplicate broker holdings require explicit reconciliation")
     for key in local.keys() | broker_map.keys():
-        if (
-            abs(
-                local.get(key, {}).get("quantity", 0)
-                - broker_map.get(key, {}).get("quantity", 0)
-            )
-            > 1e-6
-        ):
+        lq = local.get(key, {}).get("quantity", 0)
+        bq = broker_map.get(key, {}).get("quantity", 0)
+        if abs(lq - bq) > 1e-6:
             issues.append(
                 f"{key}: quantity differs; import actual transactions with dates and costs"
             )
+            breaks.append(
+                {
+                    "code": "quantity_mismatch",
+                    "symbol": key,
+                    "field": "quantity",
+                    "local": lq,
+                    "broker": bq,
+                    "severity": "blocker",
+                    "suggested_fix": "Import Groww Tradebook CSV or record missing buy/sell/split transaction.",
+                }
+            )
     if abs(state["cash"] - cash) > 0.01:
         issues.append("Cash differs; reconcile actual cash flows and unsettled trades")
+        breaks.append(
+            {
+                "code": "cash_mismatch",
+                "symbol": "",
+                "field": "cash",
+                "local": state["cash"],
+                "broker": cash,
+                "severity": "blocker",
+                "suggested_fix": "Record missing contribution, withdrawal, dividend, or fee transaction.",
+            }
+        )
     if any(float(p.get("quantity", 0)) != 0 for p in positions):
         issues.append(
             "Broker reports open positions; reconcile positions and delivery settlement before allocation"
+        )
+        breaks.append(
+            {
+                "code": "open_position",
+                "symbol": "",
+                "field": "positions",
+                "local": 0,
+                "broker": len([p for p in positions if float(p.get("quantity", 0)) != 0]),
+                "severity": "blocker",
+                "suggested_fix": "Wait for intraday/delivery settlement or record fills.",
+            }
         )
     return append(
         session,
@@ -204,6 +429,7 @@ def reconcile(session, broker):
             positions=positions,
             orders=orders,
             issues=issues,
+            breaks=breaks,
             reconciled=not issues,
             synchronized_at=stamp(),
             ledger_hash=digest([r["content_hash"] for r in records(session, "ledger")]),

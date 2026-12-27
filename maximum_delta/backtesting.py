@@ -1,15 +1,17 @@
-"""Walk-forward, next-open simulation on supplied point-in-time data."""
+"""Vectorized-panel, walk-forward, next-open simulation on point-in-time data."""
 
+from collections import defaultdict
 from datetime import datetime
 import math
 import numpy as np
 from .db import records, append, stamp
-from .market import history, features
+from .market import features
 from .allocation import costs, tax_for_sale
-from .corporate_actions import actions, action_identity, adjusted_history
+from .corporate_actions import action_identity
 from .config import settings
 from .quant import universe
 from .hunter_rules import HUNTERS
+from .policy import active_policy
 
 
 def metrics(curve, trades, initial):
@@ -53,6 +55,74 @@ def metrics(curve, trades, initial):
     )
 
 
+def _visible_rows_at(price_series: list[dict], cutoff_ts: str, strict: bool) -> list[dict]:
+    """Return latest revision per event_time visible at cutoff from a preloaded symbol list."""
+    by_event = {}
+    for row in price_series:
+        if row["event_time"] > cutoff_ts:
+            break
+        if row["published_time"] <= cutoff_ts and row["effective_time"] <= cutoff_ts:
+            if not strict or row["ingested_time"] <= cutoff_ts:
+                by_event[row["event_time"]] = row
+    return list(by_event.values())
+
+
+def _visible_actions_at(all_actions: list[dict], cutoff_ts: str, strict: bool) -> list[dict]:
+    visible = {}
+    for row in all_actions:
+        if (
+            row["event_time"] <= cutoff_ts
+            and row["published_time"] <= cutoff_ts
+            and row["effective_time"] <= cutoff_ts
+            and (not strict or row["ingested_time"] <= cutoff_ts)
+        ):
+            identity = action_identity(row)
+            prev = visible.get(identity)
+            if not prev or (
+                row["revision"],
+                row["published_time"],
+                row["ingested_time"],
+            ) > (
+                prev["revision"],
+                prev["published_time"],
+                prev["ingested_time"],
+            ):
+                visible[identity] = row
+    return sorted(
+        visible.values(),
+        key=lambda r: (r["effective_time"], r["data"]["type"] != "split", r["id"]),
+    )
+
+
+def _adjust_rows(rows: list[dict], symbol_actions: list[dict]) -> list[dict]:
+    splits = [a for a in symbol_actions if a["data"]["type"] == "split"]
+    if not splits:
+        return rows
+    out = []
+    for row in rows:
+        factor = 1.0
+        for a in splits:
+            if row["event_time"] < a["effective_time"]:
+                factor *= float(a["data"]["ratio"])
+        if factor == 1.0:
+            out.append(row)
+        else:
+            d = row["data"]
+            out.append(
+                {
+                    **row,
+                    "data": {
+                        "open": d["open"] / factor,
+                        "high": d["high"] / factor,
+                        "low": d["low"] / factor,
+                        "close": d["close"] / factor,
+                        "volume": d["volume"] * factor,
+                    },
+                }
+            )
+    return out
+
+
 def backtest(
     session,
     start,
@@ -77,12 +147,32 @@ def backtest(
     } | {"hunter:" + name for name in HUNTERS}
     if strategy not in supported:
         raise ValueError("Unsupported strategy")
+
+    # Preload the point-in-time panel once instead of querying DB inside the daily loop.
     all_prices = records(session, "price", cutoff=end, strict=strict)
     times = sorted(
         {r["event_time"] for r in all_prices if start <= r["event_time"] <= end}
     )
     if len(times) < lookback + 2:
         raise ValueError("Insufficient point-in-time prices for this window")
+
+    prices_by_symbol: dict[str, list[dict]] = defaultdict(list)
+    for row in all_prices:
+        prices_by_symbol[row["key"]].append(row)
+
+    all_instruments = records(session, "instrument", cutoff=end, strict=strict)
+    all_actions = records(session, "corporate_action", cutoff=end, strict=strict)
+    all_evidence = (
+        records(session, "evidence", cutoff=end, strict=strict)
+        if strategy in ("quant_only", "maximum_delta")
+        else []
+    )
+    all_research = (
+        records(session, "research", cutoff=end, strict=strict)
+        if strategy == "maximum_delta"
+        else []
+    )
+
     cash = initial
     positions = {}
     last_prices = {}
@@ -104,28 +194,40 @@ def backtest(
             lots[symbol] = [
                 {**lot, "quantity": lot["quantity"] * scale} for lot in holding["lots"]
             ]
+
     applied_actions = {}
     research_observations = 0
     delisted = set()
     previous_timestamp = start
     pending = None
     curve, trades = [], []
+
     for index, ts in enumerate(times):
-        # The row used for execution is selected as it was known by this session's close.
-        # Signals were frozen on the prior session, never on execution-day returns.
-        visible = {}
         master = {}
-        for r in records(session, "instrument", cutoff=ts, strict=strict):
-            master[r["key"]] = r
+        for r in all_instruments:
+            if (
+                r["event_time"] <= ts
+                and r["published_time"] <= ts
+                and r["effective_time"] <= ts
+                and (not strict or r["ingested_time"] <= ts)
+            ):
+                master[r["key"]] = r
+        visible = {}
         for symbol, inst in master.items():
-            rows = history(session, symbol, ts, strict)
+            rows = _visible_rows_at(prices_by_symbol.get(symbol, []), ts, strict)
             if (
                 rows
                 and rows[-1]["event_time"] == ts
                 and inst["data"]["listing_date"] <= ts[:10]
             ):
                 visible[symbol] = rows
-        for action in actions(session, cutoff=ts, strict=strict):
+
+        vis_actions = _visible_actions_at(all_actions, ts, strict)
+        actions_by_symbol: dict[str, list[dict]] = defaultdict(list)
+        for a in vis_actions:
+            actions_by_symbol[a["key"]].append(a)
+
+        for action in vis_actions:
             identity = action_identity(action)
             if identity in applied_actions:
                 if applied_actions[identity] != action["content_hash"]:
@@ -160,8 +262,9 @@ def backtest(
             elif d["type"] == "delisting":
                 cash += positions.pop(symbol) * float(d["recovery_price"])
                 lots.pop(symbol, None)
+
         if pending is not None:
-            # Mark equity at current open, honoring cash constraints and participation.
+            participation = active_policy(session, ts)["max_participation"]
             equity = cash + sum(
                 q * (visible[s][-1]["data"]["open"] if s in visible else last_prices[s])
                 for s, q in positions.items()
@@ -181,15 +284,16 @@ def backtest(
                     delta = desired.get(symbol, 0) - old
                     if side == "sell" and delta >= 0 or side == "buy" and delta <= 0:
                         continue
-                    # Capacity comes from PRIOR known turnover, not full execution-day volume.
                     previous = (
-                        history(session, symbol, times[index - 1], strict)
+                        _visible_rows_at(
+                            prices_by_symbol.get(symbol, []), times[index - 1], strict
+                        )
                         if index
                         else []
                     )
                     capacity = math.floor(
                         features(previous).get("average_traded_value", 0)
-                        * settings.max_participation
+                        * participation
                         / bar["open"]
                     )
                     q = min(abs(delta), capacity)
@@ -220,6 +324,7 @@ def backtest(
                             )
                             lot["quantity"] -= used
                             remaining -= used
+                        lots[symbol] = [l for l in lots[symbol] if l["quantity"] > 1e-8]
                         realized = value - fee - tax - basis
                         holding_days = weighted_days / q
                     else:
@@ -244,17 +349,18 @@ def backtest(
                     )
             positions = {s: q for s, q in positions.items() if q > 0}
             pending = None
+
         for symbol, rows in visible.items():
             last_prices[symbol] = rows[-1]["data"]["close"]
         missing = [s for s in positions if s not in visible]
         if missing:
-            # Missing held prices could be a suspension/delisting; never silently forward-fill.
             raise ValueError(
                 "Missing execution/valuation data for held securities: "
                 + ", ".join(missing)
             )
         value = cash + sum(q * last_prices[s] for s, q in positions.items())
         curve.append(dict(date=ts, value=value, cash=cash))
+
         if (
             strategy != "previous_portfolio"
             and index >= lookback
@@ -275,16 +381,17 @@ def backtest(
                     or len(rows) <= lookback
                 ):
                     continue
-                rows = adjusted_history(session, s, ts, strict)
-                f = features(rows)
+                adj = _adjust_rows(rows, actions_by_symbol.get(s, []))
+                f = features(adj)
                 signal = (
-                    rows[-1]["data"]["close"] / rows[-lookback - 1]["data"]["close"] - 1
+                    adj[-1]["data"]["close"] / adj[-lookback - 1]["data"]["close"] - 1
                 )
                 if (
-                    f["average_traded_value"] >= settings.min_traded_value
+                    f.get("average_traded_value", 0) >= settings.min_traded_value
                     and signal > 0
                 ):
                     candidates.append((s, signal))
+
             if strategy in (
                 "quant_only",
                 "maximum_delta",
@@ -328,9 +435,11 @@ def backtest(
                     if strategy == "maximum_delta":
                         research = {
                             r["key"]: r
-                            for r in records(
-                                session, "research", cutoff=ts, strict=strict
-                            )
+                            for r in all_research
+                            if r["event_time"] <= ts
+                            and r["published_time"] <= ts
+                            and r["effective_time"] <= ts
+                            and (not strict or r["ingested_time"] <= ts)
                         }
                         covered = {
                             s
@@ -343,8 +452,15 @@ def backtest(
                             < 168 * 3600
                         }
                         research_observations += len(covered)
-                        # Incomplete research cannot create a new AI-assisted position.
                         discovery = [c for c in discovery if c["symbol"] in covered]
+                    ev_vis = [
+                        e
+                        for e in all_evidence
+                        if e["event_time"] <= ts
+                        and e["published_time"] <= ts
+                        and e["effective_time"] <= ts
+                        and (not strict or e["ingested_time"] <= ts)
+                    ]
                     state = {
                         "capital": value,
                         "cash": cash,
@@ -361,8 +477,9 @@ def backtest(
                     proposal = allocate(
                         state,
                         discovery,
-                        records(session, "evidence", cutoff=ts, strict=strict),
+                        ev_vis,
                         datetime.fromisoformat(ts),
+                        policy=active_policy(session, ts),
                     )
                     pending = {
                         h["symbol"]: h["value"] / value for h in proposal["target"]
@@ -374,6 +491,7 @@ def backtest(
             else:
                 pending = {s: 1 / len(candidates) for s, _ in candidates}
         previous_timestamp = ts
+
     if strategy == "maximum_delta" and not research_observations:
         raise ValueError(
             "Maximum Delta shadow requires completed research available at historical signal times"
@@ -397,3 +515,38 @@ def backtest(
         ],
     )
     return append(session, "backtest", strategy, result)
+
+
+def decision_override_shadow(session):
+    """Compare human-approved vs human-rejected decisions using recorded outcomes."""
+    approvals = {r["key"]: r["data"]["action"] for r in records(session, "approval")}
+    outcomes = records(session, "outcome")
+    by_decision: dict[str, list[float]] = defaultdict(list)
+    for o in outcomes:
+        d = o["data"]
+        if d.get("horizon_days") == 30 and d.get("return_value") is not None:
+            by_decision[d["decision_id"]].append(float(d["return_value"]))
+    approved_rets, rejected_rets = [], []
+    for decision in records(session, "decision"):
+        did = decision["id"]
+        action = approvals.get(did)
+        if not action or did not in by_decision:
+            continue
+        avg_ret = float(np.mean(by_decision[did]))
+        if action == "approve":
+            approved_rets.append(avg_ret)
+        elif action == "reject":
+            rejected_rets.append(avg_ret)
+    return {
+        "horizon_days": 30,
+        "approved_count": len(approved_rets),
+        "rejected_count": len(rejected_rets),
+        "approved_avg_return": float(np.mean(approved_rets)) if approved_rets else None,
+        "rejected_avg_return": float(np.mean(rejected_rets)) if rejected_rets else None,
+        "override_delta": (
+            float(np.mean(approved_rets) - np.mean(rejected_rets))
+            if approved_rets and rejected_rets
+            else None
+        ),
+        "note": "Positive override_delta means approved decisions outperformed rejected ones over 30D.",
+    }

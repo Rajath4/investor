@@ -10,20 +10,23 @@ class Settings(BaseSettings):
     )
     database_url: str = "postgresql+psycopg://delta:delta@localhost:5432/maximum_delta"
     web_origin: str = "http://localhost:3000"
+    allowed_hosts: str = "localhost,127.0.0.1,testserver"
     initial_capital: float = Field(300000, ge=0)
     review_frequency: str = "weekly"
     review_hours: int = Field(168, ge=1)
     scheduler_enabled: bool = True
     max_data_age_hours: int = Field(96, ge=1)
     min_traded_value: float = Field(10000000, ge=0)
-    max_participation: float = Field(0.01, gt=0, le=1)
+    max_participation: float = Field(0.10, gt=0, le=1)
     min_analogues: int = Field(24, ge=10)
     switch_hurdle: float = Field(0.02, ge=0)
     groww_access_token: str = ""
+    groww_token_expires_at: str = ""
     ai_providers: list[dict] = []
     data_feeds: list[dict] = []
     enabled_agents: list[str] | None = None
     enabled_hunters: list[str] | None = None
+    research_mode: str = "lite"
     review_research_limit: int = Field(3, ge=0, le=100)
     ai_daily_hard_limit: float = Field(2, ge=0)
     ai_monthly_soft_limit: float = Field(15, ge=0)
@@ -33,10 +36,23 @@ class Settings(BaseSettings):
     ltcg_rate: float = Field(0.125, ge=0, le=1)
     cess_rate: float = Field(0.04, ge=0, le=1)
     surcharge_rate: float = Field(0, ge=0, le=1)
-    ltcg_exemption_remaining: float = 0
+    ltcg_exemption_remaining: float = Field(125000, ge=0)
+    # Groww equity delivery fee model (user-editable).
+    fee_model: str = "groww_delivery"
     buy_cost_bps: float = Field(20, ge=0, le=10000)
     sell_cost_bps: float = Field(25, ge=0, le=10000)
     slippage_bps: float = Field(10, ge=0, le=10000)
+    brokerage_rate: float = Field(0.001, ge=0, le=0.05)
+    brokerage_cap_inr: float = Field(20.0, ge=0)
+    stt_rate: float = Field(0.001, ge=0, le=0.05)
+    stamp_duty_buy_rate: float = Field(0.00015, ge=0, le=0.05)
+    exchange_charge_rate: float = Field(0.0000297, ge=0, le=0.05)
+    sebi_fee_rate: float = Field(0.000001, ge=0, le=0.05)
+    gst_rate: float = Field(0.18, ge=0, le=0.5)
+    dp_charge_per_sell_isin: float = Field(16.5, ge=0)
+    # Optional free Telegram Daily Brief hook (off by default).
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
 
     @model_validator(mode="after")
     def validate_providers(self):

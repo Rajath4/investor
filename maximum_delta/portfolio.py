@@ -1,112 +1,19 @@
-from decimal import Decimal
 from scipy.optimize import brentq
 from .db import append, records, latest, stamp, lock_portfolio
-
-
-def dec(value):
-    result = Decimal(str(value))
-    if not result.is_finite():
-        raise ValueError("Amounts must be finite")
-    return result
+from .lots import replay_ledger
 
 
 def replay(events):
-    cash = dec(0)
-    contributed = dec(0)
-    realized = dec(0)
-    dividends = dec(0)
-    fees = dec(0)
-    lots = {}
-    for event in events:
-        d = event["data"]
-        kind, symbol = d["type"], d.get("symbol", "")
-        amount, fee = dec(d.get("amount", 0)), dec(d.get("fee", 0))
-        quantity, price = dec(d.get("quantity", 0)), dec(d.get("price", 0))
-        if min(amount, fee, quantity, price) < 0:
-            raise ValueError("Amounts, prices and quantities cannot be negative")
-        if kind == "contribution":
-            cash += amount
-            contributed += amount
-        elif kind == "withdrawal":
-            cash -= amount
-            contributed -= amount
-        elif kind == "dividend":
-            cash += amount
-            dividends += amount
-        elif kind in ("fee", "tax"):
-            cash -= amount
-            fees += amount
-        elif kind == "buy":
-            if not symbol or quantity <= 0 or price <= 0:
-                raise ValueError("Buy requires symbol, positive quantity and price")
-            cash -= quantity * price + fee
-            lots.setdefault(symbol, []).append(
-                {
-                    "quantity": quantity,
-                    "price": price + fee / quantity,
-                    "date": event["event_time"],
-                }
-            )
-            fees += fee
-        elif kind == "sell":
-            if quantity <= 0 or price <= 0:
-                raise ValueError("Sell requires positive quantity and price")
-            owned = lots.get(symbol, [])
-            if sum(x["quantity"] for x in owned) < quantity:
-                raise ValueError("Cannot sell more than held")
-            left = quantity
-            cost = dec(0)
-            for lot in owned:
-                used = min(left, lot["quantity"])
-                cost += used * lot["price"]
-                lot["quantity"] -= used
-                left -= used
-            cash += quantity * price - fee
-            realized += quantity * price - fee - cost
-            fees += fee
-        elif kind == "split":
-            ratio = dec(d.get("ratio", 0))
-            if ratio <= 0 or not lots.get(symbol):
-                raise ValueError(
-                    "Split requires a positive ratio and an existing holding"
-                )
-            for lot in lots[symbol]:
-                lot["quantity"] *= ratio
-                lot["price"] /= ratio
-        else:
-            raise ValueError(f"Unsupported ledger event: {kind}")
-        if cash < 0:
-            raise ValueError("Transaction would overdraw cash")
-    holdings = []
-    for symbol, owned in lots.items():
-        active = [x for x in owned if x["quantity"] > 0]
-        q = sum((x["quantity"] for x in active), dec(0))
-        if q:
-            cost = sum(x["quantity"] * x["price"] for x in active)
-            holdings.append(
-                {
-                    "symbol": symbol,
-                    "quantity": float(q),
-                    "cost_basis": float(cost),
-                    "average_price": float(cost / q),
-                    "lots": [
-                        dict(
-                            quantity=float(x["quantity"]),
-                            price=float(x["price"]),
-                            date=x["date"],
-                        )
-                        for x in active
-                    ],
-                }
-            )
-    return dict(
-        cash=float(cash),
-        net_contributions=float(contributed),
-        realized_pnl=float(realized),
-        dividends=float(dividends),
-        fees=float(fees),
-        holdings=holdings,
-    )
+    """Exact Decimal FIFO replay delegating to the unified lots engine."""
+    result = replay_ledger(events)
+    return {
+        "cash": result["cash"],
+        "net_contributions": result["net_contributions"],
+        "realized_pnl": result["realized_pnl"],
+        "dividends": result["dividends"],
+        "fees": result["fees"],
+        "holdings": result["holdings"],
+    }
 
 
 def add_transaction(session, data):

@@ -1,10 +1,11 @@
 services:
   database:
     image: postgres:17-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: maximum_delta
       POSTGRES_USER: delta
-      POSTGRES_PASSWORD: delta
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-delta}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -14,5 +15,67 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://delta:${POSTGRES_PASSWORD:-delta}@database:5432/maximum_delta
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1,api,web,testserver}
+      API_PORT: "8000"
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      database:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        API_ORIGIN: ${WEB_API_ORIGIN:-http://api:8000}
+    restart: unless-stopped
+    environment:
+      API_ORIGIN: ${WEB_API_ORIGIN:-http://api:8000}
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
 volumes:
   postgres_data:

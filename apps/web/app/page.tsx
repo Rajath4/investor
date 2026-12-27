@@ -7,6 +7,17 @@ import {
   SecurityImportPanel,
   ThesisRulesPanel,
 } from "./setup-panels";
+import { DetailDrawer } from "../components/inspect/DetailDrawer";
+import { InspectableValue } from "../components/inspect/InspectableValue";
+import { CommandPalette } from "../components/inspect/CommandPalette";
+import {
+  GrowwCsvImporter,
+  GrowwTokenPanel,
+  TaxCountdownPanel,
+} from "../components/groww/GrowwTools";
+import { SimulatorPanel } from "../components/simulator/SimulatorPanel";
+import { SnapshotDiffPanel } from "../components/journal/SnapshotDiffPanel";
+import type { TraceTarget } from "../lib/api";
 import { useEffect, useState, useRef, type FormEvent } from "react";
 import {
   Activity,
@@ -53,6 +64,7 @@ const navigation = [
   { label: "Opportunities", icon: Search },
   { label: "Research", icon: BookOpen },
   { label: "Decision journal", icon: Clock },
+  { label: "Simulator", icon: ShieldCheck },
   { label: "Backtesting", icon: FlaskConical },
   { label: "Research chat", icon: MessageSquare },
   { label: "Data & settings", icon: Settings },
@@ -170,6 +182,19 @@ export default function Home() {
     >([]),
     [backtests, setBacktests] = useState<Stored[]>([]);
   const [selectedDecision, setSelectedDecision] = useState<Stored | null>(null);
+  const [inspectStack, setInspectStack] = useState<TraceTarget[]>([]);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const pushInspect = (t: TraceTarget) => setInspectStack((prev) => [...prev, t]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   async function refresh() {
     setData(await api("dashboard"));
   }
@@ -438,6 +463,30 @@ export default function Home() {
             <span>{tab}</span>
           </div>
           <div>
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="mr-3 inline-flex items-center gap-1.5 rounded-md border border-[#e4e8e1] bg-white px-2.5 py-1 text-[11px] text-[#58645d] hover:bg-[#f0f2e9]"
+              aria-label="Quick jump search"
+            >
+              <Search size={12} /> Search…{" "}
+              <kbd className="rounded bg-[#f0f2e9] px-1 text-[10px]">⌘K</kbd>
+            </button>
+            {data?.broker_token?.configured && (
+              <button
+                type="button"
+                onClick={() => setTab("Data & settings")}
+                className={`mr-2 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                  data.broker_token.expired
+                    ? "bg-amber-100 text-amber-800"
+                    : "bg-[#e8f1eb] text-[#2d5a42]"
+                }`}
+              >
+                {data.broker_token.expired
+                  ? "Groww token expired"
+                  : `Groww ${data.broker_token.remaining_minutes ?? "—"}m`}
+              </button>
+            )}
             <span className="local-badge">
               <span /> LOCAL
             </span>
@@ -534,7 +583,16 @@ export default function Home() {
                         Total portfolio value <Wallet size={17} />
                       </div>
                       <div className="capital-value">
-                        {p?.initialized ? money(p.capital) : "—"}
+                        {p?.initialized ? (
+                          <InspectableValue
+                            target={{ entityType: "metric", id: "capital", label: "Capital" }}
+                            onInspect={pushInspect}
+                          >
+                            {money(p.capital)}
+                          </InspectableValue>
+                        ) : (
+                          "—"
+                        )}
                       </div>
                       <div className="capital-note">
                         {p?.initialized ? (
@@ -800,6 +858,64 @@ export default function Home() {
                   </section>
                   <section className="card">
                     <div className="section-heading">
+                      <div>
+                        <h2>Mandate & risk budget</h2>
+                        <p>
+                          Aggressive growth is allowed only inside these limits.
+                        </p>
+                      </div>
+                      <Pill>{data.policy?.version || "aggressive-v1"}</Pill>
+                    </div>
+                    <div className="padded">
+                      <div className="stats-inline">
+                        <span>
+                          Drawdown <b>{percent(data.risk_budget?.drawdown)}</b>
+                        </span>
+                        <span>
+                          Budget <b>{percent(data.risk_budget?.budget)}</b>
+                        </span>
+                        <span>
+                          Remaining{" "}
+                          <b>{percent(data.risk_budget?.remaining)}</b>
+                        </span>
+                        <span>
+                          Governor{" "}
+                          <b>{data.risk_budget?.governor?.level || "—"}</b>
+                        </span>
+                      </div>
+                      <p className="subtle">
+                        {data.risk_budget?.governor?.reason ||
+                          data.risk_budget?.note ||
+                          "Drawdown history is still being built."}
+                      </p>
+                      <div className="stats-inline">
+                        <span>
+                          Equity range{" "}
+                          <b>
+                            {percent(data.policy?.equity_min)} –{" "}
+                            {percent(data.policy?.equity_max)}
+                          </b>
+                        </span>
+                        <span>
+                          Max position <b>{percent(data.policy?.max_position)}</b>
+                        </span>
+                        <span>
+                          Target volatility{" "}
+                          <b>{percent(data.policy?.target_volatility)}</b>
+                        </span>
+                        <span>
+                          Realized tax estimate{" "}
+                          <b>{money(data.tax_summary?.realized?.estimated_tax)}</b>
+                        </span>
+                      </div>
+                      <p className="subtle">
+                        {data.tax_summary?.assumptions?.note ||
+                          "Tax figures are estimates, not filing advice."}
+                      </p>
+                    </div>
+                  </section>
+                  <section className="card">
+                    <div className="section-heading">
                       <h2>Target portfolio & recommended actions</h2>
                       <Pill muted>
                         {allocation?.status || "Awaiting review"}
@@ -852,6 +968,33 @@ export default function Home() {
                             </tbody>
                           </table>
                         </div>
+                        {allocation.risk && (
+                          <div className="padded">
+                            <div className="stats-inline">
+                              <span>
+                                Risk kernel <b>{allocation.risk.status}</b>
+                              </span>
+                              <span>
+                                Volatility{" "}
+                                <b>{percent(allocation.risk.volatility)}</b>
+                              </span>
+                              <span>
+                                Turnover{" "}
+                                <b>{percent(allocation.risk.turnover)}</b>
+                              </span>
+                            </div>
+                            {allocation.risk.violations?.map((v: string) => (
+                              <p key={v} className="warning-text">
+                                {v}
+                              </p>
+                            ))}
+                            {allocation.risk.warnings?.map((v: string) => (
+                              <p key={v} className="subtle">
+                                {v}
+                              </p>
+                            ))}
+                          </div>
+                        )}
                         <div className="stats-inline">
                           <span>
                             Estimated costs{" "}
@@ -916,6 +1059,7 @@ export default function Home() {
                             className="button primary"
                             disabled={
                               !!busy ||
+                              allocation.status === "blocked" ||
                               !!data.approvals.find(
                                 (a) => a.key === data.decision?.id,
                               )
@@ -1048,6 +1192,16 @@ export default function Home() {
                   </div>
                 </section>
               )}
+              {tab === "Portfolio" && (
+                <div className="mt-4 space-y-4">
+                  <TaxCountdownPanel
+                    taxSummary={data.tax_summary}
+                    onInspect={pushInspect}
+                  />
+                  <GrowwCsvImporter onImported={() => refresh().catch(() => {})} />
+                </div>
+              )}
+              {tab === "Simulator" && <SimulatorPanel />}
               {tab === "Opportunities" && (
                 <section className="card">
                   <div className="section-heading">
@@ -1433,10 +1587,27 @@ export default function Home() {
                 </>
               )}
               {tab === "Decision journal" && (
-                <div className="journal-layout">
+                <>
+                  <SnapshotDiffPanel decisions={data.decisions} />
+                  <div className="journal-layout">
                   <section className="card">
                     <div className="section-heading">
                       <h2>Immutable decision history</h2>
+                      {decision && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            pushInspect({
+                              entityType: "decision",
+                              id: decision.id,
+                              label: `Decision ${decision.event_time.slice(0, 10)}`,
+                            })
+                          }
+                          className="rounded-md border border-[#d9e0d7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#24372e] hover:bg-[#f0f2e9]"
+                        >
+                          Inspect trail →
+                        </button>
+                      )}
                     </div>
                     {data.decisions.length ? (
                       data.decisions.map((d) => (
@@ -1511,6 +1682,7 @@ export default function Home() {
                     </div>
                   </section>
                 </div>
+                </>
               )}
               {tab === "Backtesting" && (
                 <>
@@ -1738,6 +1910,12 @@ export default function Home() {
               )}
               {tab === "Data & settings" && (
                 <>
+                  <div className="mb-4">
+                    <GrowwTokenPanel
+                      tokenInfo={data.broker_token}
+                      onUpdated={() => refresh().catch(() => {})}
+                    />
+                  </div>
                   <div className="bottom-grid">
                     <section className="card">
                       <div className="section-heading">
@@ -2050,6 +2228,17 @@ export default function Home() {
           </section>
         </div>
       )}
+      <DetailDrawer
+        stack={inspectStack}
+        onPop={() => setInspectStack((prev) => prev.slice(0, -1))}
+        onPush={pushInspect}
+        onClose={() => setInspectStack([])}
+      />
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onNavigateTab={(t) => setTab(t)}
+      />
     </div>
   );
 }

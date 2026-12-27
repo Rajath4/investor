@@ -16,6 +16,9 @@ from maximum_delta.broker import GrowwBroker, reconcile
 from maximum_delta.research import research, chat
 from maximum_delta.service import dashboard, review, decision_response, tick
 from maximum_delta.backtesting import backtest
+from maximum_delta.policy import Policy, active_policy, set_policy
+from maximum_delta.risk import drawdown_state
+from maximum_delta.tax import annual_summary
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
@@ -65,9 +68,17 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title="Maximum Delta", version="0.1.0", lifespan=lifespan)
+from apps.api.routers.audit import router as audit_router
+from apps.api.routers.extended import router as extended_router
+
+app = FastAPI(title="Maximum Delta", version="0.2.0", lifespan=lifespan)
+app.include_router(audit_router)
+app.include_router(extended_router)
 app.add_middleware(
-    TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"]
+    TrustedHostMiddleware,
+    allowed_hosts=[
+        host.strip() for host in settings.allowed_hosts.split(",") if host.strip()
+    ],
 )
 
 
@@ -220,6 +231,41 @@ def fetch_market(
 @app.post("/api/review")
 def run_review(session=Depends(session_dependency, scope="function")):
     return review(session)
+
+
+@app.get("/api/policy")
+def get_policy(session=Depends(session_dependency, scope="function")):
+    return active_policy(session)
+
+
+@app.post("/api/policy")
+def update_policy(
+    body: Policy, session=Depends(session_dependency, scope="function")
+):
+    return set_policy(session, body.model_dump())
+
+
+@app.get("/api/risk")
+def get_risk(session=Depends(session_dependency, scope="function")):
+    policy = active_policy(session)
+    drawdown = drawdown_state(session, policy)
+    decision = latest(session, "decision")
+    allocation = (decision or {}).get("data", {}).get("allocation", {})
+    return {
+        "policy": policy,
+        "risk_budget": drawdown,
+        "allocation_risk": allocation.get("risk"),
+        "sleeves": allocation.get("sleeves"),
+        "binding_constraints": allocation.get("binding_constraints", []),
+    }
+
+
+@app.get("/api/tax-summary")
+def get_tax_summary(
+    year: int | None = None,
+    session=Depends(session_dependency, scope="function"),
+):
+    return annual_summary(session, year)
 
 
 @app.post("/api/decisions/{decision_id}/response")

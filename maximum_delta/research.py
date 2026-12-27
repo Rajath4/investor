@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import time
@@ -6,14 +7,25 @@ from datetime import datetime, timedelta
 import httpx
 from pydantic import BaseModel, Field
 from typing import Literal
-from .db import append, records, latest, digest, stamp, lock_portfolio
+from .db import Session as DefaultSession, append, records, latest, digest, stamp, lock_portfolio
 from .config import settings
 from .model_protocols import request_spec, response_content
+from .documents import document_delta, role_passages
 
 BUDGET_LOCK = threading.RLock()
-PROMPT_VERSION = "research-v3"
+PROMPT_VERSION = "research-v4"
+LITE_AGENTS = ["Earnings", "Forensic", "Catalyst", "Valuation", "Bull", "Bear"]
 
 from .agent_roles import ROLE_INSTRUCTIONS, AGENTS
+
+
+def _env_key(env_name: str) -> str:
+    val = os.environ.get(env_name)
+    if val:
+        return val
+    from dotenv import dotenv_values
+
+    return dotenv_values(".env").get(env_name) or ""
 
 
 class Claim(BaseModel):
@@ -35,7 +47,7 @@ class ResearchResult(BaseModel):
 
 
 class ModelRouter:
-    """Configurable compatible providers. Cost reservations survive transport failure."""
+    """Configurable compatible/Anthropic/Gemini/Ollama providers with durable cost reservations."""
 
     def __init__(self, config=settings, transport=None):
         self.config = config
@@ -46,13 +58,18 @@ class ModelRouter:
         for provider in self.config.ai_providers:
             if tier not in provider.get("tiers", [1, 2, 3]):
                 continue
-            from dotenv import dotenv_values
-
-            key = os.environ.get(provider["api_key_env"]) or dotenv_values(".env").get(
-                provider["api_key_env"]
+            is_local_free = (
+                provider.get("input_per_million", 0) == 0
+                and provider.get("output_per_million", 0) == 0
+                and "127.0.0.1" in provider.get("base_url", "")
+                or "localhost" in provider.get("base_url", "")
             )
+            key = _env_key(provider["api_key_env"])
             if not key:
-                continue
+                if is_local_free:
+                    key = "ollama"
+                else:
+                    continue
             context = json.dumps(payload)
             if len(context) > provider.get("max_context", 32000):
                 errors.append("Context exceeds configured provider limit")
@@ -66,14 +83,12 @@ class ModelRouter:
                 + ". Every claim must cite supplied evidence IDs. Preserve unknowns and conflicting evidence. "
                 "Confidence describes model confidence, never market probability. For Bear actively falsify the thesis. Do not invent numerical forecasts."
             )
-            # UTF-8 bytes upper-bound ordinary text tokenization; include system/schema and framing.
             reserved = (
                 (len((system + context).encode("utf-8")) + 1024)
                 * provider["input_per_million"]
                 + 2000 * provider["output_per_million"]
             ) / 1e6
             with BUDGET_LOCK:
-                # A fallback follows a commit/network call: take the lock and read fresh spend again.
                 lock_portfolio(session)
                 timestamp = stamp()
                 invocations = records(session, "model_usage")
@@ -87,13 +102,14 @@ class ModelRouter:
                     for r in invocations
                     if r["event_time"][:7] == timestamp[:7]
                 )
-                if tier < 3 and monthly >= self.config.ai_monthly_soft_limit:
+                if tier < 3 and monthly >= self.config.ai_monthly_soft_limit and reserved > 0:
                     return {"status": "budget_limited", "result": None}
                 if (
                     daily + reserved > self.config.ai_daily_hard_limit
                     or monthly + reserved > self.config.ai_monthly_hard_limit
                 ):
-                    continue
+                    if reserved > 0:
+                        continue
                 usage = dict(
                     provider=provider["name"],
                     model=provider["model"],
@@ -163,7 +179,6 @@ class ModelRouter:
                 IndexError,
                 TypeError,
             ) as error:
-                # Never persist provider error response bodies, which can echo credentials.
                 append(
                     session,
                     "model_result",
@@ -179,33 +194,60 @@ class ModelRouter:
         return {"status": "unavailable", "result": None, "errors": errors}
 
 
-def research(session, symbol, router=None):
+def _select_agents(config) -> list[str]:
+    if config.enabled_agents is not None:
+        return list(config.enabled_agents)
+    mode = getattr(config, "research_mode", "lite").lower()
+    if mode == "full":
+        return list(AGENTS)
+    return list(LITE_AGENTS)
+
+
+def _evidence_for_role(session, symbol: str, role: str, base_evidence: list[dict], delta: dict | None, cutoff: str) -> list[dict]:
+    """Attach role-targeted RAG passages + Q-o-Q delta instead of blind 12k truncation."""
+    items = list(base_evidence)
+    if delta and role in ("Triage", "Earnings", "Forensic", "Catalyst", "Bull", "Bear"):
+        items.append(
+            {
+                "id": delta["current_document_id"],
+                "source": "Q-o-Q Document Delta",
+                "data": {"excerpt": delta["delta_text"]},
+            }
+        )
+    else:
+        passages = role_passages(session, symbol, role, cutoff=cutoff, limit=4)
+        for p in passages:
+            items.append(
+                {
+                    "id": p["document_id"],
+                    "source": p["source"],
+                    "page": p.get("page"),
+                    "data": {"excerpt": p["text"][:3000]},
+                }
+            )
+    return items
+
+
+def research(session, symbol, router=None, parallel: bool = False):
     cutoff = stamp()
-    evidence = records(session, "evidence", symbol, cutoff=cutoff)
+    base_evidence = records(session, "evidence", symbol, cutoff=cutoff)
     documents = records(session, "document", symbol, cutoff=cutoff)
-    # Events and deterministic facts participate in both model context and cache invalidation.
     from .market import history
 
-    evidence += history(session, symbol, cutoff)[-1:]
-    evidence += records(session, "fundamental", symbol, cutoff=cutoff)[-5:]
-    evidence += records(session, "event", symbol, cutoff=cutoff)[-20:]
-    evidence = evidence + [
-        dict(
-            id=d["id"], source=d["source"], data={"excerpt": d["data"]["text"][:12000]}
-        )
-        for d in documents
-    ]
+    base_evidence += history(session, symbol, cutoff)[-1:]
+    base_evidence += records(session, "fundamental", symbol, cutoff=cutoff)[-5:]
+    base_evidence += records(session, "event", symbol, cutoff=cutoff)[-20:]
+    delta = document_delta(session, symbol, cutoff=cutoff)
+
+    all_ev_ids = [e["id"] for e in base_evidence] + [d["id"] for d in documents]
     router = router or ModelRouter()
-    enabled_agents = (
-        router.config.enabled_agents
-        if router.config.enabled_agents is not None
-        else AGENTS
-    )
+    enabled_agents = _select_agents(router.config)
     context_hash = digest(
         {
-            "ids": [e["id"] for e in evidence],
+            "ids": all_ev_ids,
             "prompt": PROMPT_VERSION,
             "agents": enabled_agents,
+            "mode": getattr(router.config, "research_mode", "lite"),
             "providers": [
                 {
                     k: p.get(k)
@@ -226,27 +268,51 @@ def research(session, symbol, router=None):
     ):
         return cached
     analyses = []
-    if evidence:
-        # Triage first. Expensive research only when structured triage contains supported claims.
+    has_material = bool(base_evidence or documents)
+    if has_material:
+        triage_ev = _evidence_for_role(session, symbol, "Triage", base_evidence, delta, cutoff)
         triage = router.run(
             session,
             "Triage",
-            {"candidate": symbol, "agent": "Triage", "evidence": evidence},
+            {"candidate": symbol, "agent": "Triage", "evidence": triage_ev},
             1,
         )
         if triage["status"] == "complete" and triage["result"]["claims"]:
-            for agent in enabled_agents:
-                analyses.append(
-                    {
-                        "agent": agent,
-                        **router.run(
-                            session,
-                            agent,
-                            {"candidate": symbol, "agent": agent, "evidence": evidence},
-                            3 if agent in ("Bull", "Bear") else 2,
-                        ),
-                    }
-                )
+            specialists = [a for a in enabled_agents if a not in ("Bull", "Bear")]
+            finals = [a for a in enabled_agents if a in ("Bull", "Bear")]
+
+            def _run_agent(agent: str, tier: int):
+                role_ev = _evidence_for_role(session, symbol, agent, base_evidence, delta, cutoff)
+                if parallel and session.bind and session.bind.dialect.name == "postgresql":
+                    with DefaultSession() as worker_session:
+                        return {
+                            "agent": agent,
+                            **router.run(
+                                worker_session,
+                                agent,
+                                {"candidate": symbol, "agent": agent, "evidence": role_ev},
+                                tier,
+                            ),
+                        }
+                return {
+                    "agent": agent,
+                    **router.run(
+                        session,
+                        agent,
+                        {"candidate": symbol, "agent": agent, "evidence": role_ev},
+                        tier,
+                    ),
+                }
+
+            if parallel and session.bind and session.bind.dialect.name == "postgresql" and len(specialists) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(specialists))) as pool:
+                    analyses.extend(pool.map(lambda a: _run_agent(a, 2), specialists))
+            else:
+                for agent in specialists:
+                    analyses.append(_run_agent(agent, 2))
+            for agent in finals:
+                analyses.append(_run_agent(agent, 3))
+
     status = (
         "complete"
         if len(analyses) == len(enabled_agents)
@@ -255,10 +321,12 @@ def research(session, symbol, router=None):
     )
     data = dict(
         status=status,
+        research_mode=getattr(router.config, "research_mode", "lite"),
         context_hash=context_hash,
         information_cutoff=cutoff,
         analyses=analyses,
-        evidence_ids=[e["id"] for e in evidence],
+        evidence_ids=all_ev_ids,
+        document_delta=delta,
         unknowns=[]
         if status == "complete"
         else [

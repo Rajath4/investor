@@ -1,11 +1,14 @@
 import logging
 from datetime import datetime, timedelta
 from .config import settings
-from .db import append, records, latest, stamp, now, digest, lock_portfolio
+from .db import append, records, latest, stamp, now, digest, lock_portfolio, watermark_hash
 from .portfolio import portfolio
 from .quant import universe, regime
 from .allocation import allocate
 from .market import history
+from .policy import active_policy
+from .risk import drawdown_state
+from .tax import annual_summary
 
 logger = logging.getLogger("maximum_delta")
 
@@ -24,19 +27,12 @@ INPUT_KINDS = (
     "thesis_rule",
     "broker_sync",
     "broker_failure",
+    "policy",
 )
 
 
 def input_hash(session, cutoff=None):
-    return digest(
-        {
-            kind: [
-                r["content_hash"]
-                for r in records(session, kind, cutoff=cutoff or stamp())
-            ]
-            for kind in INPUT_KINDS
-        }
-    )
+    return watermark_hash(session, INPUT_KINDS, cutoff=cutoff or stamp())
 
 
 def review_blockers(session, state, candidates):
@@ -91,6 +87,8 @@ def review(session, include_research=True):
     cutoff = stamp()
     state = portfolio(session, cutoff)
     candidates = universe(session, cutoff)
+    policy = active_policy(session, cutoff)
+    drawdown = drawdown_state(session, policy)
     blockers = review_blockers(session, state, candidates)
     if include_research and not blockers and settings.ai_providers:
         from .research import research
@@ -123,7 +121,9 @@ def review(session, include_research=True):
             "code_version": "0.1.0",
             "source_hash": source_hash,
             "feature_version": "v1",
-            "allocation_version": "conservative-v1",
+            "allocation_version": policy["version"],
+            "policy_hash": policy["hash"],
+            "risk_budget": drawdown,
             "config_hash": digest(
                 settings.model_dump(
                     exclude={
@@ -165,7 +165,16 @@ def review(session, include_research=True):
                 for c in candidates
                 if c["eligible"] and c["symbol"] not in covered
             ]
-        result["allocation"] = allocate(state, considered, evidence, now())
+        result["policy"] = policy
+        result["risk_budget"] = drawdown
+        result["allocation"] = allocate(
+            state,
+            considered,
+            evidence,
+            now(),
+            policy=policy,
+            drawdown=drawdown,
+        )
         theses = {r["key"]: r for r in result["theses"]}
         for trade in result["allocation"]["trades"]:
             thesis = theses.get(trade["symbol"], {})
@@ -203,6 +212,11 @@ def decision_response(session, decision_id, action, note=""):
     if action == "approve":
         if decision["data"]["status"] == "blocked":
             raise ValueError("Blocked reviews cannot be approved")
+        allocation = decision["data"].get("allocation") or {}
+        if allocation.get("status") == "blocked":
+            raise ValueError(
+                "Risk-kernel-blocked allocations cannot be approved; run a fresh review"
+            )
         if latest(session, "decision")["id"] != decision_id:
             raise ValueError("Superseded decision; run a fresh review")
         if now() - datetime.fromisoformat(decision["event_time"]) > timedelta(hours=24):
@@ -313,25 +327,36 @@ def dashboard(session):
     setup = readiness(session, state, candidates, active_blockers)
     from .thesis import evaluate_rules
 
+    from .alerts import build_daily_brief
+    from .broker import token_status
+    from .backtesting import decision_override_shadow
+
+    policy = active_policy(session)
+    drawdown = drawdown_state(session, policy)
+    tax = annual_summary(session)
     thesis_checks = evaluate_rules(session, candidates)
-    return dict(
+    base_alerts = [
+        {"title": b, "severity": "warning"}
+        for b in active_blockers
+        + ([] if decision else ["Run your first portfolio review."])
+        + [
+            f"{r['symbol']}: {r['label']} ({r['status']})"
+            for r in thesis_checks
+            if r["status"] != "clear"
+        ]
+    ]
+    result = dict(
         thesis_checks=thesis_checks,
         portfolio=state,
+        policy=policy,
+        risk_budget=drawdown,
+        tax_summary=tax,
         opportunities=candidates,
         regime=regime(candidates),
         decision=decision,
         decisions=records(session, "decision")[::-1],
         approvals=records(session, "approval"),
-        alerts=[
-            {"title": b, "severity": "warning"}
-            for b in active_blockers
-            + ([] if decision else ["Run your first portfolio review."])
-            + [
-                f"{r['symbol']}: {r['label']} ({r['status']})"
-                for r in thesis_checks
-                if r["status"] != "clear"
-            ]
-        ],
+        alerts=base_alerts,
         freshness={
             k: (latest(session, kind) or {}).get("event_time")
             for k, kind in [
@@ -348,11 +373,15 @@ def dashboard(session):
         model_usage=usage[-30:],
         performance=performance(session),
         sync=sync,
+        broker_token=token_status(),
+        override_shadow=decision_override_shadow(session),
         health={
             "readiness": setup,
             "database": "connected",
-            "broker": "configured" if settings.groww_access_token else "not configured",
+            "broker": "configured" if token_status()["configured"] else "not configured",
+            "broker_token": token_status(),
             "ai_providers": [p["name"] for p in settings.ai_providers],
+            "research_mode": settings.research_mode,
             "scheduler_enabled": settings.scheduler_enabled,
             "review_frequency": settings.review_frequency,
             "runs": runs[-15:],
@@ -365,6 +394,8 @@ def dashboard(session):
         },
         initial_capital=settings.initial_capital,
     )
+    result["daily_brief"] = build_daily_brief(session, dash=result)
+    return result
 
 
 def review_interval(session):

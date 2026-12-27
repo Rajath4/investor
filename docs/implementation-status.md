@@ -1,8 +1,8 @@
 # Requirement map and implementation status
 
-Updated 2026-09-19. Source: `MAXIMUM_DELTA_BUILD_SPEC.md` §§1–63.
+Updated 2026-12-08. Source: `MAXIMUM_DELTA_BUILD_SPEC.md` §§1–63.
 
-**Status: expanded local workflow implemented and tested; live-use setup is blocked by credentials and source coverage. The full specification is not yet validated as complete.** Core workflows, documents, native model protocols, thesis rules, independent hunter/allocator simulations and seven shadow slots are implemented. Semantic document indexing, richer attribution and statistical investment validation remain. Missing features are not hidden behind fabricated output.
+**Status: expanded local workflow implemented and tested; live-use setup is blocked by credentials and source coverage. The full specification is not yet validated as complete.** Core workflows, documents, native model protocols, thesis rules, aggressive policy allocation, drawdown governor, risk kernel, annual FIFO tax summary, independent hunter/allocator simulations and seven shadow slots are implemented. Semantic document indexing, richer attribution and statistical investment validation remain. Missing features are not hidden behind fabricated output.
 
 | Specification | Status | Evidence / remaining work |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ Updated 2026-09-19. Source: `MAXIMUM_DELTA_BUILD_SPEC.md` §§1–63.
 | 22 Living thesis | Partial | Versioned bull/bear cases, claims/risks/catalysts/unknowns; user-defined numeric conditions, transition monitoring and incomplete-thesis placeholders for holdings; comprehensive catalyst calendars remain |
 | 23 Expected returns | Partial | Empirical non-overlapping scenarios at seven horizons including 3Y/5Y where sufficient history exists; no calibrated predictive ensemble |
 | 24 Calibration | Partial | Confidence buckets exclude same-symbol overlapping windows; high-vs-medium warnings require sufficient samples; calibrated forecasts and live observations remain |
-| 25–28 Allocation/capacity/switching | Implemented baseline | Conservative cash-inclusive optimization, shares, liquidity, FIFO equity taxes and friction; aligned empirical covariance with explicit proxy fallback; full taxpayer model remains |
+| 25–28 Allocation/capacity/switching | Implemented baseline | Versioned aggressive policy, 55/30/10/5 sleeves, drawdown governor, concentration/volatility/turnover/liquidity limits, risk kernel, integer shares, FIFO equity taxes and friction; aligned empirical covariance with explicit proxy fallback; full taxpayer model and strategy validation remain |
 | 29 Regime | Partial | Imported-universe breadth, median volatility, sector leadership and relative size-group returns; probabilities are not manufactured |
 | 30 Scheduler | Implemented | Daily, weekly, fortnightly, 30-day monthly, custom and event-sensitive auto intervals; API must remain running |
 | 31 Event monitoring | Partial | Imported/configured-feed events and numeric thesis breaches cause targeted research; a licensed exchange event feed must be configured |
@@ -34,7 +34,7 @@ Updated 2026-09-19. Source: `MAXIMUM_DELTA_BUILD_SPEC.md` §§1–63.
 | 37 Shadows | Partial | All seven comparison slots implemented; historical research, TRI and actual starting ledger are required where applicable; unavailable slots stay explicit |
 | 38 Attribution | Partial | Descriptive hunter/horizon groups; full sector/model/agent/regime attribution remains |
 | 39–40 Human review | Implemented | Review, inspect, approve/reject, manual execution, actual ledger and reconciliation; no order-placement API |
-| 41 Dashboard | Implemented baseline | Capital, cash, performance, holdings, alerts, freshness, regime and research budget; absent metrics explicitly unavailable |
+| 41 Dashboard | Implemented baseline | Capital, cash, performance, holdings, policy mandate, drawdown budget, estimated tax, alerts, freshness, regime and research budget; absent metrics explicitly unavailable |
 | 42 Security detail | Implemented baseline | Prices, signals, scenarios, evidence, research and thesis; richer comparative financial charts remain |
 | 43 Portfolio | Implemented | Actual holdings/cost/P&L, target trades/cash/cost/tax, approval and performance history |
 | 44 Explorer | Partial | Company/symbol, hunter, sector, liquidity, size, evidence and uncertainty filters, with multiple ranking modes |
@@ -44,7 +44,7 @@ Updated 2026-09-19. Source: `MAXIMUM_DELTA_BUILD_SPEC.md` §§1–63.
 | 48–49 Operation/caching | Implemented | Make commands including doctor, setup checklist and forms, scheduled source feeds, hashed imports, research reuse and price cache |
 | 50 Cost controls | Implemented baseline | Per-call/day/month limits and task/candidate provenance; conservative reservations, not invoice reconciliation |
 | 51–52 Reliability/freshness | Implemented | Missing/stale blockers, failed sync protection, explicit unknowns, source times shown |
-| 53 Tests | Core verified | Python unit/integration, PostgreSQL smoke, frontend units, Playwright; broader statistical/regime/corporate-action scenarios remain |
+| 53 Tests | Core verified | Python unit/integration including aggressive policy, governor, risk-kernel, FIFO tax and API tests; PostgreSQL smoke, frontend units and Playwright; broader statistical/regime/corporate-action scenarios remain |
 | 54 Observability | Partial | Persisted operation logs and health UI; full structured log stream/agent telemetry dashboards remain |
 | 55 Reproducibility | Implemented baseline | Versioned data, source-code digest, config hash and prompt/model provenance; packaged replay/export tooling remains |
 | 56 Completion definition | Not complete | Full advanced workflow above has outstanding components; do not declare Phase 1 finished |
@@ -55,7 +55,7 @@ Updated 2026-09-19. Source: `MAXIMUM_DELTA_BUILD_SPEC.md` §§1–63.
 
 ## Verification performed
 
-Audit verification is recorded in [audit-report.md](audit-report.md). The prior initial implementation passed its unit, browser, production-build and PostgreSQL checks; audit regressions extend those checks. All browser and unit fixtures are isolated from live accounts. Authenticated broker responses, paid AI integrations, real-world coverage and investment performance remain unverified.
+Audit verification is recorded in [audit-report.md](audit-report.md). The current implementation passes its Python unit/integration suite, frontend typecheck/unit tests and Playwright browser flow; earlier checks also covered the production build and PostgreSQL smoke test. Aggressive-policy, drawdown-governor, partial de-risk, FIFO tax and policy/risk/tax API tests are included. All browser and unit fixtures are isolated from live accounts. Authenticated broker responses, paid AI integrations, real-world coverage and investment performance remain unverified.
 
 ## Current local blockers
 

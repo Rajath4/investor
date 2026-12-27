@@ -49,6 +49,23 @@ export type Dashboard = {
   research_cost: number;
   model_usage: Stored[];
   performance: Record<string, any>;
+  policy?: Record<string, any>;
+  risk_budget?: Record<string, any>;
+  tax_summary?: Record<string, any>;
+  broker_token?: {
+    configured: boolean;
+    expires_at: string | null;
+    expired: boolean;
+    remaining_minutes: number | null;
+    storage?: string;
+  };
+  daily_brief?: {
+    generated_at: string;
+    headline: string;
+    items: { severity: string; category: string; title: string; detail: string; link: string }[];
+    governor_level: string;
+  };
+  override_shadow?: Record<string, any>;
   health: Record<string, any>;
   initial_capital: number;
 };

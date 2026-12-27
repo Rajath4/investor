@@ -314,6 +314,7 @@ def test_allocation_exit_is_limited_by_liquidity():
         symbol="A",
         eligible=True,
         hunters=[],
+        instrument_type="equity",
         features=dict(price=100, volatility=0.2, average_traded_value=100000),
         scenarios=[dict(horizon_days=21, status="available", conservative_return=-0.5)],
     )
@@ -324,7 +325,7 @@ def test_allocation_exit_is_limited_by_liquidity():
         now,
     )
     assert result["trades"]
-    assert result["trades"][0]["quantity"] <= 10
+    assert result["trades"][0]["quantity"] <= 100
     assert sum(x["value"] for x in result["target"]) + result["cash"] + result[
         "estimated_cost"
     ] + result["estimated_tax"] == pytest.approx(100000)
