@@ -101,3 +101,141 @@ def scheduled_refresh(session):
     except Exception as exc:
         append(session, "broker_failure", "groww", {"error_type": type(exc).__name__})
     refresh_market(session, broker)
+
+
+def _quote_to_price_row(symbol: str, quote: dict, ts_iso: str) -> dict | None:
+    if not isinstance(quote, dict):
+        return None
+    ltp = quote.get("last_price") or quote.get("ltp")
+    if not isinstance(ltp, (int, float)) or ltp <= 0:
+        return None
+    ohlc = quote.get("ohlc") if isinstance(quote.get("ohlc"), dict) else {}
+    open_p = float(ohlc.get("open") or ltp)
+    high_p = float(ohlc.get("high") or max(open_p, float(ltp)))
+    low_p = float(ohlc.get("low") or min(open_p, float(ltp)))
+    close_p = float(ltp)
+    if min(open_p, high_p, low_p, close_p) <= 0:
+        return None
+    return {
+        "kind": "price",
+        "key": symbol,
+        "event_time": ts_iso,
+        "published_time": ts_iso,
+        "effective_time": ts_iso,
+        "source": "Groww live quote",
+        "data": {
+            "open": open_p,
+            "high": max(high_p, open_p, close_p),
+            "low": min(low_p, open_p, close_p),
+            "close": close_p,
+            "volume": float(quote.get("volume") or 0),
+        },
+    }
+
+
+def detect_unrecorded_fills(session, orders: list[dict]) -> list[dict]:
+    """Identify completed Groww orders not yet recorded in the local immutable ledger."""
+    existing_refs = {r["key"] for r in records(session, "ledger")}
+    instruments = {r["key"]: r for r in records(session, "instrument")}
+    by_trading_sym = {
+        r["data"].get("symbol", "").upper(): r["key"] for r in instruments.values()
+    }
+    fills = []
+    for order in orders or []:
+        if not isinstance(order, dict):
+            continue
+        status = str(order.get("order_status") or "").upper()
+        if status not in ("COMPLETED", "EXECUTED"):
+            continue
+        oid = str(order.get("groww_order_id") or "").strip()
+        if not oid:
+            continue
+        ref = f"groww-order:{oid}"
+        if ref in existing_refs:
+            continue
+        tx_type = str(order.get("transaction_type") or order.get("order_side") or "").lower()
+        if tx_type not in ("buy", "sell"):
+            continue
+        qty = float(order.get("filled_quantity") or order.get("quantity") or 0)
+        price = float(order.get("average_fill_price") or order.get("price") or 0)
+        if qty <= 0 or price <= 0:
+            continue
+        tsym = str(order.get("trading_symbol") or "").upper()
+        exchange = str(order.get("exchange") or "NSE").upper()
+        canon = by_trading_sym.get(tsym, f"{exchange}:{tsym}" if tsym else "")
+        if not canon:
+            continue
+        ts_raw = order.get("created_at") or order.get("order_timestamp") or stamp()
+        try:
+            ts = stamp(ts_raw)
+        except Exception:
+            ts = stamp()
+        fills.append(
+            {
+                "reference": ref,
+                "order_id": oid,
+                "type": tx_type,
+                "symbol": canon,
+                "quantity": qty,
+                "price": price,
+                "fee": 0.0,
+                "amount": 0.0,
+                "ratio": 1.0,
+                "timestamp": ts,
+            }
+        )
+    return fills
+
+
+def sync_everything(session, broker=None) -> dict:
+    """1-click Groww sync: live quotes + optional candles + reconcile + unrecorded fill detection."""
+    broker = broker or GrowwBroker()
+    ts_iso = stamp()
+
+    # 1. Try live quotes for all active instruments (never fail sync if quote entitlement is missing).
+    quotes_imported = 0
+    quote_warnings = []
+    instruments = [
+        r for r in records(session, "instrument") if r["data"].get("status", "active") == "active"
+    ]
+    for inst in instruments:
+        sym_name = inst["data"].get("symbol") or ""
+        if not sym_name or sym_name.startswith("INE"):
+            continue
+        exchange = inst["data"].get("exchange") or "NSE"
+        try:
+            q = broker.get_quote(sym_name, exchange)
+            row = _quote_to_price_row(inst["key"], q, ts_iso)
+            if row:
+                quotes_imported += len(ingest(session, [row]))
+        except Exception as exc:
+            quote_warnings.append(f"{inst['key']}: {type(exc).__name__}")
+
+    # 2. Try incremental historical candles (graceful if account lacks historical data entitlement).
+    candle_result = {"imported_or_cached": 0, "status": "skipped", "failures": []}
+    try:
+        candle_result = refresh_market(session, broker)
+    except Exception as exc:
+        candle_result = {
+            "imported_or_cached": 0,
+            "status": "unavailable",
+            "failures": [{"error_type": type(exc).__name__}],
+        }
+
+    # 3. Always run full read-only reconciliation against Groww holdings/cash/orders/positions.
+    sync_record = reconcile(session, broker)
+    detected_fills = detect_unrecorded_fills(session, sync_record["data"].get("orders", []))
+
+    return {
+        "sync": sync_record,
+        "quotes_imported": quotes_imported,
+        "quote_warnings": quote_warnings,
+        "candles": candle_result,
+        "detected_fills": detected_fills,
+        "data_entitlement_note": (
+            "Groww Live/Historical Data API access was denied for this account; "
+            "holdings, cash, and orders synced cleanly. Use NSE Bhavcopy CSV for multi-day price history."
+            if quote_warnings and quotes_imported == 0
+            else None
+        ),
+    }

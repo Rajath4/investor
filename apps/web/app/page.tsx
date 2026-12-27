@@ -182,6 +182,8 @@ export default function Home() {
     >([]),
     [backtests, setBacktests] = useState<Stored[]>([]);
   const [selectedDecision, setSelectedDecision] = useState<Stored | null>(null);
+  const [detectedFills, setDetectedFills] = useState<any[]>([]);
+  const [syncNote, setSyncNote] = useState("");
   const [inspectStack, setInspectStack] = useState<TraceTarget[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const pushInspect = (t: TraceTarget) => setInspectStack((prev) => [...prev, t]);
@@ -511,13 +513,20 @@ export default function Home() {
               <button
                 className="button"
                 disabled={!!busy}
-                onClick={() => run("Portfolio sync", () => api("sync", {}))}
+                onClick={() =>
+                  run("Sync everything", async () => {
+                    const res = await api("sync", {});
+                    setDetectedFills(res?.detected_fills || []);
+                    setSyncNote(res?.data_entitlement_note || "");
+                    return res;
+                  })
+                }
               >
                 <RefreshCw
                   size={15}
-                  className={busy === "Portfolio sync" ? "spin" : ""}
+                  className={busy === "Sync everything" ? "spin" : ""}
                 />{" "}
-                Sync portfolio
+                Sync everything
               </button>
               <button
                 className="button primary"
@@ -528,6 +537,30 @@ export default function Home() {
               </button>
             </div>
           </div>
+          {syncNote && (
+            <div className="notice">{syncNote}</div>
+          )}
+          {detectedFills.length > 0 && (
+            <div className="notice flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Found <strong>{detectedFills.length}</strong> new completed Groww order(s) not in your local ledger.
+              </span>
+              <button
+                type="button"
+                className="button primary"
+                disabled={!!busy}
+                onClick={() =>
+                  run("Record Groww fills", async () => {
+                    await api("sync/apply-fills", { fills: detectedFills });
+                    setDetectedFills([]);
+                    await api("sync", {});
+                  })
+                }
+              >
+                Record these fills
+              </button>
+            </div>
+          )}
           {error && (
             <div role="alert" className="notice error">
               {error}

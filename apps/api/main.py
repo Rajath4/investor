@@ -12,7 +12,7 @@ from maximum_delta.config import settings
 from maximum_delta.db import Session, migrate, records, latest, append, stamp
 from maximum_delta.portfolio import add_transaction, portfolio
 from maximum_delta.market import ingest, history, features
-from maximum_delta.broker import GrowwBroker, reconcile
+from maximum_delta.broker import GrowwBroker
 from maximum_delta.research import research, chat
 from maximum_delta.service import dashboard, review, decision_response, tick
 from maximum_delta.backtesting import backtest
@@ -191,7 +191,9 @@ def import_data(body: Import, session=Depends(session_dependency, scope="functio
 @app.post("/api/sync")
 def sync(session=Depends(session_dependency, scope="function")):
     try:
-        return reconcile(session, GrowwBroker())
+        from maximum_delta.data_refresh import sync_everything
+
+        return sync_everything(session, GrowwBroker())
     except Exception as exc:
         session.rollback()
         append(session, "broker_failure", "groww", {"error_type": type(exc).__name__})

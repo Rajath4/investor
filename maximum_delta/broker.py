@@ -29,6 +29,27 @@ def next_groww_expiry_iso(from_dt: datetime | None = None) -> str:
     return exp.astimezone(timezone.utc).isoformat()
 
 
+def _auto_exchange_token_if_configured() -> tuple[str, str]:
+    """If GROWW_API_KEY and GROWW_API_SECRET are set, exchange for a fresh daily access token."""
+    from dotenv import dotenv_values
+
+    local = dotenv_values(".env")
+    api_key = os.environ.get("GROWW_API_KEY") or local.get("GROWW_API_KEY") or ""
+    api_secret = os.environ.get("GROWW_API_SECRET") or local.get("GROWW_API_SECRET") or ""
+    if not api_key or not api_secret:
+        return "", ""
+    from growwapi import GrowwAPI
+
+    exchanged = GrowwAPI.get_access_token(api_key=api_key, secret=api_secret)
+    if isinstance(exchanged, dict):
+        exchanged = exchanged.get("token") or exchanged.get("access_token") or ""
+    if not isinstance(exchanged, str) or not exchanged.strip() or exchanged == api_key:
+        return "", ""
+    exp = next_groww_expiry_iso()
+    set_groww_token(exchanged.strip(), expires_at=exp, persist=True)
+    return exchanged.strip(), exp
+
+
 def active_groww_token() -> tuple[str, str]:
     """Return (token, expires_at_iso) preferring runtime hot-reloaded token."""
     with _TOKEN_LOCK:
@@ -134,10 +155,24 @@ class GrowwBroker:
         if client:
             self.client = client
         else:
-            tok, _ = active_groww_token()
+            tok, exp = active_groww_token()
+            # Auto-exchange if missing, expired, or mistakenly set to the 25-year API key JWT.
+            from dotenv import dotenv_values
+
+            api_key = os.environ.get("GROWW_API_KEY") or dotenv_values(".env").get("GROWW_API_KEY") or ""
+            is_expired = False
+            if exp:
+                try:
+                    is_expired = datetime.fromisoformat(exp.replace("Z", "+00:00")) <= datetime.now(timezone.utc)
+                except ValueError:
+                    is_expired = False
+            if not token and (not tok or is_expired or (api_key and tok == api_key)):
+                new_tok, _ = _auto_exchange_token_if_configured()
+                if new_tok:
+                    tok = new_tok
             token = token or tok
             if not token:
-                raise ValueError("Configure GROWW_ACCESS_TOKEN in Settings or .env before syncing")
+                raise ValueError("Configure GROWW_ACCESS_TOKEN (or GROWW_API_KEY + GROWW_API_SECRET) in Settings or .env before syncing")
             from growwapi import GrowwAPI
 
             self.client = GrowwAPI(token)
@@ -221,9 +256,9 @@ def build_bootstrap_draft(session, broker) -> dict:
     draft_trades = []
     ts = stamp()
     for h in holdings:
-        sym = h["trading_symbol"].upper()
-        isin = h["isin"].upper()
-        exchange = h.get("exchange", "NSE").upper()
+        isin = (h.get("isin") or "").upper()
+        sym = (h.get("trading_symbol") or isin or "UNKNOWN").upper()
+        exchange = (h.get("exchange") or "NSE").upper()
         if exchange not in ("NSE", "BSE"):
             exchange = "NSE"
         canon = canonical.get(isin, f"{exchange}:{sym}")
@@ -332,29 +367,31 @@ def reconcile(session, broker):
     for holding in holdings:
         nonzero = [f for f in lock_fields if float(holding.get(f, 0)) > 0]
         if nonzero:
+            label_sym = holding.get("trading_symbol") or holding.get("isin") or "UNKNOWN"
             msg = (
-                f"{holding['trading_symbol']}: locked, pledged or unsettled holdings require reconciliation"
+                f"{label_sym}: locked, pledged or unsettled holdings require reconciliation"
             )
             issues.append(msg)
             for f in nonzero:
                 breaks.append(
                     {
                         "code": "locked_or_unsettled",
-                        "symbol": holding["trading_symbol"],
+                        "symbol": label_sym,
                         "field": f,
                         "local": 0,
                         "broker": float(holding.get(f, 0)),
                         "severity": "warning",
-                        "suggested_fix": f"Resolve {f} before selling or allocating {holding['trading_symbol']}.",
+                        "suggested_fix": f"Resolve {f} before selling or allocating {label_sym}.",
                     }
                 )
         key = canonical.get(holding["isin"])
         if not key:
+            label_sym = holding.get("trading_symbol") or holding["isin"]
             issues.append(f"Import security master for ISIN {holding['isin']}")
             breaks.append(
                 {
                     "code": "missing_instrument",
-                    "symbol": holding["trading_symbol"],
+                    "symbol": label_sym,
                     "field": "isin",
                     "local": None,
                     "broker": holding["isin"],
@@ -362,7 +399,7 @@ def reconcile(session, broker):
                     "suggested_fix": "Run Groww Bootstrap or import security master metadata.",
                 }
             )
-            key = holding["trading_symbol"]
+            key = label_sym
         normalized.append(
             dict(
                 symbol=key,

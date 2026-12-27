@@ -93,6 +93,33 @@ def update_broker_token(body: TokenUpdate):
     return set_groww_token(body.token, expires_at=body.expires_at, persist=body.persist)
 
 
+class ApplyFillItem(Strict):
+    reference: str = Field(min_length=1, max_length=120)
+    type: Literal["buy", "sell"]
+    symbol: str = Field(min_length=1, max_length=120)
+    timestamp: str
+    quantity: float = Field(gt=0)
+    price: float = Field(gt=0)
+    fee: float = Field(0.0, ge=0)
+    amount: float = 0.0
+    ratio: float = 1.0
+
+
+class ApplyFillsBody(Strict):
+    fills: list[ApplyFillItem] = Field(min_length=1, max_length=500)
+
+
+@router.post("/sync/apply-fills")
+def apply_detected_fills(body: ApplyFillsBody, session=Depends(_session, scope="function")):
+    from maximum_delta.portfolio import add_transaction
+
+    recorded = []
+    for item in body.fills:
+        rec = add_transaction(session, item.model_dump())
+        recorded.append(rec["id"])
+    return {"recorded": len(recorded), "ids": recorded}
+
+
 @router.post("/broker/bootstrap")
 def bootstrap_groww(session=Depends(_session, scope="function")):
     try:
