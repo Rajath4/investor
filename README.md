@@ -1,98 +1,53 @@
-# Maximum Delta
+# Maximum Delta v2 — Personal Local-First AI Investment Advisor
 
-A local-first Indian equity portfolio research and decision-support application, built from `MAXIMUM_DELTA_BUILD_SPEC.md`. Next.js + FastAPI + local PostgreSQL.
+A high-conviction, local-first Indian equity & ETF personal investment advisor built for maximum long-term net after-tax compounding, low churn, and frictionless Groww integration.
 
-**This repository is a runnable initial implementation, not a completed or validated investment strategy.** It records actual capital, imports sourced data, discovers candidates, runs evidence-linked research, compares cash and securities, proposes manual trades, and keeps an immutable decision journal. No return is promised. No order is placed by this application.
+## Core Loop
 
-**Target direction:** aggressive growth with a **10–30% drawdown budget**, calculated concentration, and no required safe core. The policy-driven allocator and drawdown governor are implemented as a tested baseline; investment validation remains outstanding. See [FUTURE.md](FUTURE.md), [SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) and [allocation](docs/allocation.md).
+1. **Sync Groww (`Sync Groww` button):** Connects read-only to Groww (auto-exchanging `GROWW_API_KEY` + `GROWW_API_SECRET` for daily tokens), auto-bootstraps your holdings and cash on first use with zero manual forms, and detects/verifies new manual trades on re-sync.
+2. **Review (`Run Review` button):** Refreshes zero-cost market history, Indian company fundamentals, and headlines; runs a deterministic **5-Lens + Reverse-DCF + Forensic Ruin-Risk** scan across stocks and ETFs; invokes the **Gemini Low-Cost Family Investment Committee + Chief Investment Officer** (with ₹0 materiality caching on unchanged holdings); and runs exact **3-Year After-Tax Compounding Switch Math + 60-Day LTCG Cliff Protection**.
+3. **Act Manually & Re-Sync:** Review clear progressive-disclosure recommendations (**HOLD / BUY / SWITCH / TRIM / SELL / WAIT FOR LTCG**), execute any chosen trades manually in Groww, mark them done (or skip with a note saved to Living Memory), and click **Sync Groww** to auto-verify fills and update FIFO tax lots.
+4. **On-Demand or Periodic Auto-Schedule:** Configure `Manual`, `Daily`, `Weekly`, `Bi-Weekly`, or `Monthly` cadence directly in **Settings** — built to start and resume seamlessly on demand without needing a 24×7 server or Docker Desktop.
 
-## Start locally
+---
 
-### Docker (recommended)
-
-Requires Docker Desktop or Docker Engine with Compose v2. Python and Node are not needed on the host.
-
-```sh
-cp .env.example .env   # optional; edit providers, taxes and limits as needed
-make docker-up
-```
-
-Open **http://localhost:3000**. API reference: **http://localhost:8000/docs**. The complete stack — Next.js, FastAPI and PostgreSQL — runs in Docker. `make docker-logs` streams logs, `make docker-ps` shows health, `make docker-doctor` checks readiness, and `make docker-down` stops it. Database data persists in a named volume; uploaded documents persist in `./data`.
-
-The stack binds to `127.0.0.1` by default. Set `BIND_ADDRESS=0.0.0.0` only for LAN or EC2 access, and put TLS and authentication in front before exposing it.
-
-### Manual development
-
-Requires Python 3.11+, Node 22.12+ (or a supported newer Node), npm and Docker for PostgreSQL.
+## Quick Start (On-Demand Local — Zero Docker Required)
 
 ```sh
-cp .env.example .env
+# First-time setup (if .venv / node_modules are not installed yet):
 make setup
-docker compose up -d database
-make migrate
-make dev
+
+# Start anytime on demand (uses local SQLite WAL at ./data/advisor.db):
+./start.sh
+# (or: make dev)
 ```
 
-Keep one API process: the scheduler runs in that process. Close `make dev` to stop the app; the database remains running. `docker compose stop database` stops PostgreSQL without deleting data.
+Open **http://127.0.0.1:3000** (API docs: **http://127.0.0.1:8000/docs**).
 
-### Hosting later
+Click the **Settings (⚙)** icon in the top-right bar to:
+- Save your **Groww API Key & Secret** (or daily access token)
+- Save your **Gemini API Key** and select low-cost Gemini Flash / Pro tiering + monthly spend cap
+- Pick your **Auto-Review Schedule** (`Weekly`, `Bi-Weekly`, `Monthly`, `Daily`, or `Manual`) and **Long-Term Switch Hurdle**
 
-The same images run on AWS or any Docker host. For a single user, EC2 + Docker Compose + RDS is the shortest path; for a managed setup, ECS Fargate + RDS + ALB. Set `DATABASE_URL`, `WEB_ORIGIN` and `ALLOWED_HOSTS`. The current build keeps the scheduler in-process; the target design adds a separate worker/scheduler. Never expose PostgreSQL publicly. See [system design](SYSTEM_DESIGN.md#12-platform-engineering-and-deployment).
+---
 
-## First use
+## Workspaces
 
-1. In **Portfolio**, record your actual opening contribution. ₹3,00,000 is the configurable suggested amount; it is never silently treated as deposited money.
-2. In **Data & settings**, import the security master, actual price histories, fundamentals, documents and evidence. [Data format](docs/data-sources.md).
-3. Record actual historical trades, dividends, contributions, withdrawals, fees and splits with their true dates. Buys and sells use quantity × execution price; do not enter purchase notional as a contribution.
-4. Set `GROWW_ACCESS_TOKEN` in `.env`, restart the API, then use **Sync portfolio**. Differences are reported; holdings and contributions are never invented to make balances match. Record missing transactions and sync again.
-5. Use **Refresh market data** for incremental Groww daily history. The scheduler also refreshes configured Groww data every 12 hours while the API runs.
-6. Optionally configure `AI_PROVIDERS` and the named provider key. Include current model prices; [routing details](docs/model-routing.md). Select a security and run **Research candidate**.
-7. **Run review**. Inspect proposed trades, sources, costs, taxes and uncertainty. Approve or reject in **Portfolio**. Approval records your response; you execute any trades manually in Groww, record the executions, and reconcile again.
-8. Review decisions, backtests and stored-source answers in the dashboard. The default portfolio review interval is weekly; imported material events trigger targeted research.
+1. **Action Desk:** Portfolio value, XIRR, tax/churn saved, live-streaming AI thinking tracker, CIO Action Plan with expandable Groww order tickets & 3-year after-tax wealth race charts, and Holdings Health table.
+2. **Market Radar:** Unrestricted NSE/BSE Equities & Strategic ETFs (`MON100`, `GOLDBEES`, `SILVERBEES`, `NIFTYBEES`, `MID150BEES`, `LIQUIDBEES`, plus add any custom ticker) and an interactive **Head-to-Head 3-Year After-Tax Switch Simulator**.
+3. **Advisor & History:** Grounded conversational Gemini Advisor equipped with exact FIFO tax & switch calculators, plus your Review Journal and Hindsight Outcome tracker.
+4. **Wealth & Tax:** Flow-adjusted performance vs Nifty 500 TRI, FY STCG/LTCG summary, ₹1.25L LTCG exemption meter, 60-day LTCG unlock countdown, 1-click CA CSV export, and optional Groww Tradebook CSV drag-and-drop.
 
-Without data or credentials, the UI works with an honest empty state. Allocation is blocked when essential information is missing. No mock financial data is inserted into the real database. Synthetic fixtures exist only inside automated tests and their temporary databases.
+Click any holding or radar candidate anywhere in the app to slide open its **Stock Intelligence Dossier** (AI Committee Bull vs. Devil's Advocate debate, Q-o-Q Delta, Reverse-DCF implied growth, Forensic hygiene checklist, FIFO tax lots, and verbatim sources).
 
-## What is implemented
+---
 
-- Append-only, source-versioned PostgreSQL records with database mutation guards.
-- Dynamic cash and FIFO lot accounting, contributions/withdrawals, realized and unrealized P&L, dividends, fees and splits.
-- Point-in-time imports, cached Groww daily history, read-only broker reconciliation.
-- Price/fundamental features and twelve distinct discovery rules; missing inputs never become invented signals.
-- Structured evidence, document text chunking, 13 research roles including independent bull/bear prompts, provider fallback and durable cost reservations.
-- Historical scenario distributions, policy-driven aggressive allocation, sleeves, drawdown governor, concentration/volatility/turnover limits, integer shares, liquidity limits, estimated FIFO taxes, switching costs and incumbent advantage.
-- Immutable decisions, human responses, scheduled reviews, event research, outcome capture, baseline shadow comparisons and descriptive attribution.
-- Next-open walk-forward baseline backtests, publication-time filtering and future-revision tests.
-- TWRR where flow-boundary prices exist, XIRR, flow-adjusted drawdown and annualized growth when meaningful.
-- Eight working dashboard sections, data import, security research, chat retrieval and system health.
-
-## Important implementation boundaries
-
-The full specification is considerably broader than this initial build. [Implementation status](docs/implementation-status.md) maps all requirements and explicitly lists the remaining work. In particular: forecasts are uncalibrated historical baselines; the aggressive policy and risk governor are implemented but have not been validated as a profitable strategy; the allocator uses aligned empirical covariance when coverage is sufficient and a labeled proxy otherwise; baseline backtests reserve conservative FIFO equity-sale tax but do not model a complete taxpayer return; research chat is retrieval-based; complete statistical strategy validation, semantic document indexing, licensed feeds and real-world research quality remain dependent on configured sources and credentials. Do not interpret a populated UI as evidence of investment alpha.
-
-Tax and cost settings are estimates, not a tax return or broker fee schedule. The default tax model conservatively assumes no remaining LTCG allowance. ETFs with different tax treatment must not use equity defaults without an appropriate model. See [allocation](docs/allocation.md).
-
-## Commands
+## Testing & Verification
 
 ```sh
 make test
 cd apps/web && npm run build
-cd apps/web && npx playwright install chromium && npm run test:e2e
-# Run from repository root:
-.venv/bin/python -m maximum_delta.cli import --file /absolute/path/to/records.json
-.venv/bin/python -m maximum_delta.cli research --symbol NSE:SYMBOL
-.venv/bin/python -m maximum_delta.cli backtest --start 2021-01-01T00:00:00+00:00 --end 2025-12-31T23:59:59+00:00
-make review
+cd apps/web && npm run test:e2e
 ```
 
-`make research` and `make backtest` accept `ARGS`, e.g. `make research ARGS='--symbol NSE:SYMBOL'`. Tests use isolated SQLite databases; optional PostgreSQL checks can run against the local container. `requirements.lock` and the frontend package lock capture installed versions.
-
-## Documentation
-
-[Future guide (aggressive target)](FUTURE.md) · [System design (target)](SYSTEM_DESIGN.md) · [Current architecture](docs/architecture.md) · [Local setup](docs/local-setup.md) · [Data sources](docs/data-sources.md) · [Database](docs/database.md) · [Portfolio](docs/portfolio-model.md) · [Features](docs/features.md) · [Hunters](docs/hunters.md) · [Research agents](docs/agents.md) · [Model routing](docs/model-routing.md) · [Backtesting](docs/backtesting.md) · [Allocation](docs/allocation.md) · [Decision journal](docs/decision-journal.md) · [Testing](docs/testing.md) · [Troubleshooting](docs/troubleshooting.md).
-
-
-### Readiness and new workflows
-
-Run `make doctor` or open **Data & settings → Setup readiness**. Add security metadata, upload company documents, inspect missing inputs, and configure your real model/data providers. The app now supports native Anthropic/Gemini and compatible model APIs, optional per-tier routing, scheduled structured feeds, numeric thesis conditions, per-hunter/allocator backtests, seven shadow comparisons and confidence-bucket reports. See [local setup](docs/local-setup.md), [data sources](docs/data-sources.md) and [implementation status](docs/implementation-status.md).
-
-External credentials, account reconciliation and sufficient sourced history are required for live use. Software tests use isolated synthetic fixtures and mocked model responses; they do not establish profitable recommendations.
+> **Disclaimer:** Personal local decision-support software. No orders are ever placed by this application. Tax and charge figures are estimates for decision support, not tax-filing or SEBI investment advice.

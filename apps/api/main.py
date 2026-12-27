@@ -31,6 +31,9 @@ def scheduled_tick():
     with Session() as session:
         try:
             tick(session)
+            from maximum_delta.advisor.scheduler import advisor_scheduled_tick
+
+            advisor_scheduled_tick(session)
             session.commit()
         except Exception as exc:
             session.rollback()
@@ -68,10 +71,12 @@ async def lifespan(app):
         scheduler.shutdown(wait=False)
 
 
+from apps.api.routers.advisor import router as advisor_router
 from apps.api.routers.audit import router as audit_router
 from apps.api.routers.extended import router as extended_router
 
-app = FastAPI(title="Maximum Delta", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Maximum Delta", version="2.0.0", lifespan=lifespan)
+app.include_router(advisor_router)
 app.include_router(audit_router)
 app.include_router(extended_router)
 app.add_middleware(

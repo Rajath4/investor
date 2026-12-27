@@ -8,7 +8,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", extra="ignore", allow_inf_nan=False
     )
-    database_url: str = "postgresql+psycopg://delta:delta@localhost:5432/maximum_delta"
+    database_url: str = "sqlite:///./data/advisor.db"
+    require_postgres: bool = False
     web_origin: str = "http://localhost:3000"
     allowed_hosts: str = "localhost,127.0.0.1,testserver"
     initial_capital: float = Field(300000, ge=0)
@@ -22,6 +23,9 @@ class Settings(BaseSettings):
     switch_hurdle: float = Field(0.02, ge=0)
     groww_access_token: str = ""
     groww_token_expires_at: str = ""
+    groww_api_key: str = ""
+    groww_api_secret: str = ""
+    gemini_api_key: str = ""
     ai_providers: list[dict] = []
     data_feeds: list[dict] = []
     enabled_agents: list[str] | None = None

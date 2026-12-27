@@ -1,212 +1,216 @@
 import { test, expect } from "@playwright/test";
-test("capital, blocked review, immutable journal, chat, empty opportunities", async ({
-  page,
-}) => {
-  await page.goto("/");
-  await expect(page.getByText("A clearer view of your capital.")).toBeVisible();
-  await page.getByRole("button", { name: "Record capital" }).click();
-  await expect(page.getByRole("dialog")).toBeVisible();
-  await page
-    .getByRole("button", { name: "Record transaction", exact: true })
-    .click();
-  await expect(page.getByRole("dialog")).not.toBeVisible();
-  await expect(page.locator(".capital-value")).toHaveText("₹3,00,000");
-  await page.getByRole("button", { name: "Run review", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText(
-    "Portfolio review completed",
-  );
-  await page
-    .getByRole("button", { name: "Decision journal", exact: true })
-    .click();
-  await expect(
-    page.getByText("Review blocked by missing or stale data"),
-  ).toBeVisible();
-  await page
-    .getByRole("button", { name: "Opportunities", exact: true })
-    .click();
-  await expect(page.getByText("Evidence before opportunity")).toBeVisible();
-  await page
-    .getByRole("button", { name: "Research chat", exact: true })
-    .click();
-  await page.getByLabel("Research question").fill("Why are we holding cash?");
-  await page.getByRole("button", { name: "Send question" }).click();
-  await expect(page.locator(".message.assistant")).toContainText(
-    "No market history",
-  );
-  await page.screenshot({
-    path: "../../data/dashboard-e2e.png",
-    fullPage: true,
-  });
-});
 
-test("sourced import, opportunity, evidence, research and manual decision approval", async ({
+test("v2 4-workspace advisor flow: setup, holdings, review, 3Y math, radar switch, chat & settings", async ({
   page,
   request,
 }) => {
   const now = Date.now();
   const time = (day: number) =>
-    new Date(now - (610 - day) * 86400000).toISOString();
-  const row = (kind: string, ts: string, data: Record<string, unknown>) => ({
-    kind,
-    key: "NSE:FIXTURE",
-    event_time: ts,
-    published_time: ts,
-    effective_time: ts,
-    source: "Synthetic test fixture — never production data",
-    data,
-  });
-  const rows = [
-    row("instrument", time(0), {
-      isin: "TESTONLYISIN",
-      symbol: "FIXTURE",
-      exchange: "NSE",
-      company_name: "Synthetic browser test fixture",
-      instrument_type: "equity",
-      listing_date: time(0).slice(0, 10),
-    }),
+    new Date(now - (120 - day) * 86400000).toISOString();
+
+  // Seed two synthetic instruments (one broken holding + one high-growth compounder challenger)
+  const rows: any[] = [
+    {
+      kind: "instrument",
+      key: "NSE:WEAKCO",
+      event_time: time(0),
+      published_time: time(0),
+      effective_time: time(0),
+      source: "E2E Synthetic Fixture",
+      data: {
+        isin: "INEE2E0001",
+        symbol: "WEAKCO",
+        exchange: "NSE",
+        company_name: "Weak Legacy Corp",
+        sector: "Industrials",
+        instrument_type: "equity",
+        listing_date: "2015-01-01",
+      },
+    },
+    {
+      kind: "instrument",
+      key: "NSE:SUPERCO",
+      event_time: time(0),
+      published_time: time(0),
+      effective_time: time(0),
+      source: "E2E Synthetic Fixture",
+      data: {
+        isin: "INEE2E0002",
+        symbol: "SUPERCO",
+        exchange: "NSE",
+        company_name: "Super Compounder Tech",
+        sector: "Electronics EMS",
+        instrument_type: "equity",
+        listing_date: "2018-01-01",
+      },
+    },
   ];
-  for (let i = 0; i < 610; i++) {
-    const p = 100 * 1.002 ** i;
+
+  for (let i = 0; i < 110; i++) {
+    const ts = time(i);
+    const pw = 500 * 0.996 ** i;
+    const ps = 1000 * 1.0035 ** i;
     rows.push(
-      row("price", time(i), {
-        open: p,
-        high: p * 1.001,
-        low: p * 0.999,
-        close: p,
-        volume: 1000000,
-      }),
+      {
+        kind: "price",
+        key: "NSE:WEAKCO",
+        event_time: ts,
+        published_time: ts,
+        effective_time: ts,
+        source: "E2E Synthetic Fixture",
+        data: { open: pw, high: pw * 1.01, low: pw * 0.99, close: pw, volume: 400000 },
+      },
+      {
+        kind: "price",
+        key: "NSE:SUPERCO",
+        event_time: ts,
+        published_time: ts,
+        effective_time: ts,
+        source: "E2E Synthetic Fixture",
+        data: { open: ps, high: ps * 1.01, low: ps * 0.99, close: ps, volume: 900000 },
+      },
     );
   }
+
   rows.push(
-    row("evidence", time(609), {
-      claim: "Synthetic evidence for test workflow",
-      excerpt: "Synthetic source text",
-      reliability: 1,
-    }),
+    {
+      kind: "fundamental",
+      key: "NSE:WEAKCO",
+      event_time: time(109),
+      published_time: time(109),
+      effective_time: time(109),
+      source: "E2E Synthetic Fixture",
+      data: {
+        period_end: "2026-09-30",
+        frequency: "quarterly",
+        cash_conversion: 0.2,
+        debt_equity: 2.3,
+        eps_growth: -0.3,
+        pe: 48,
+      },
+    },
+    {
+      kind: "fundamental",
+      key: "NSE:SUPERCO",
+      event_time: time(109),
+      published_time: time(109),
+      effective_time: time(109),
+      source: "E2E Synthetic Fixture",
+      data: {
+        period_end: "2026-09-30",
+        frequency: "quarterly",
+        roce: 0.28,
+        roe: 0.25,
+        cash_conversion: 0.96,
+        eps_growth: 0.42,
+        revenue_growth: 0.36,
+        pe: 26,
+      },
+    },
   );
-  const response = await request.post("/api/import", { data: { rows } });
-  expect(response.ok()).toBeTruthy();
-  await page.goto("/");
-  await page
-    .getByRole("button", { name: "Opportunities", exact: true })
-    .click();
-  await page
-    .getByText("Synthetic browser test fixture", { exact: true })
-    .click();
-  await expect(
-    page.getByRole("heading", { name: "Synthetic browser test fixture" }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Synthetic evidence for test workflow"),
-  ).toBeVisible();
-  await page
-    .getByRole("button", { name: "Research candidate", exact: true })
-    .click();
-  await expect(
-    page.getByText("Research incomplete:", { exact: false }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Run review", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText(
-    "Portfolio review completed",
-  );
-  await page
-    .getByRole("button", { name: "Decision journal", exact: true })
-    .click();
-  const journal = page.locator("[data-decision-id]");
-  const newest = await journal.first().getAttribute("data-decision-id");
-  await journal.last().click();
-  await page.getByRole("button", { name: "Portfolio", exact: true }).click();
-  await expect(page.getByTestId("displayed-plan")).toContainText(newest!);
 
-  await expect(
-    page.getByRole("heading", { name: "Mandate & risk budget" }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Aggressive growth is allowed only inside these limits."),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Target portfolio & recommended actions"),
-  ).toBeVisible();
-  expect((await request.get("/api/policy")).ok()).toBeTruthy();
-  expect((await request.get("/api/risk")).ok()).toBeTruthy();
-  expect((await request.get("/api/tax-summary")).ok()).toBeTruthy();
-  await page
-    .getByRole("button", { name: "Approve for manual execution" })
-    .click();
-  await expect(page.getByRole("status")).toContainText(
-    "Approve plan completed",
-  );
-  expect((await request.get("/api/portfolio")).ok()).toBeTruthy();
-  const portfolio = await (await request.get("/api/portfolio")).json();
-  expect(portfolio.holdings).toEqual([]);
-  expect(portfolio.cash).toBe(300000);
-});
+  expect((await request.post("/api/import", { data: { rows } })).ok()).toBeTruthy();
 
-test("setup readiness, company document extraction, search and thesis conditions", async ({
-  page,
-  request,
-}) => {
-  await page.goto("/");
-  await page
-    .getByRole("button", { name: "Data & settings", exact: true })
-    .click();
-  await expect(
-    page.getByRole("heading", { name: "Setup readiness" }),
-  ).toBeVisible();
-  await page.getByLabel("Canonical security symbol").fill("NSE:FIXTURE");
-  await page
-    .getByLabel("Document title", { exact: true })
-    .fill("Synthetic report");
-  await page
-    .getByLabel("Original source URL or reference", { exact: true })
-    .fill("https://example.invalid/fixture");
-  await page.getByLabel("Publication date and time").fill("2025-01-02T12:00");
-  await page.getByLabel("Document file", { exact: true }).setInputFiles({
-    name: "report.html",
-    mimeType: "text/html",
-    buffer: Buffer.from(
-      "<p>Synthetic covenant disclosure for the browser test.</p>",
-    ),
-  });
-  await page.getByRole("button", { name: "Extract & import document" }).click();
-  await expect(page.getByRole("status")).toContainText(
-    "Import document completed",
-  );
-  await page.getByLabel("Search document passages").fill("covenant");
-  await page.getByRole("button", { name: "Search passages" }).click();
-  await expect(page.locator("blockquote")).toContainText(
-    "Synthetic covenant disclosure",
-  );
-  const readiness = await (await request.get("/api/readiness")).json();
-  expect(readiness.ai_configured).toBe(false);
-  await page.screenshot({ path: "../../data/readiness-desktop.png" });
-  await page
-    .getByRole("button", { name: "Opportunities", exact: true })
-    .click();
-  await page
-    .getByText("Synthetic browser test fixture", { exact: true })
-    .click();
-  await page.getByLabel("Condition label").fill("Fixture drawdown");
-  await page.getByLabel("Feature name").fill("drawdown");
-  await page.getByLabel("Threshold", { exact: true }).fill("-0.2");
-  await page.getByLabel("Trigger when").selectOption("lt");
-  await page.getByRole("button", { name: "Add monitoring condition" }).click();
-  await expect(page.getByRole("status")).toContainText(
-    "Save thesis condition completed",
-  );
-  const security = await (
-    await request.get("/api/securities/NSE:FIXTURE")
-  ).json();
-  expect(security.thesis_rule.at(-1).data.rules[0].feature).toBe("drawdown");
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page
-    .getByRole("button", { name: "Data & settings", exact: true })
-    .click();
-  await expect(
-    page.getByRole("heading", { name: "Setup readiness" }),
-  ).toBeVisible();
+  // Seed opening capital + buy of WEAKCO
   expect(
-    await page.evaluate(() => document.documentElement.scrollWidth),
-  ).toBeLessThanOrEqual(390);
-  await page.screenshot({ path: "../../data/readiness-mobile.png" });
+    (
+      await request.post("/api/transactions", {
+        data: {
+          reference: "e2e-cap",
+          type: "contribution",
+          timestamp: time(5),
+          amount: 250000,
+          symbol: "",
+          quantity: 0,
+          price: 0,
+          fee: 0,
+          ratio: 1,
+        },
+      })
+    ).ok(),
+  ).toBeTruthy();
+
+  expect(
+    (
+      await request.post("/api/transactions", {
+        data: {
+          reference: "e2e-buy-weak",
+          type: "buy",
+          timestamp: time(10),
+          amount: 0,
+          symbol: "NSE:WEAKCO",
+          quantity: 300,
+          price: 450,
+          fee: 0,
+          ratio: 1,
+        },
+      })
+    ).ok(),
+  ).toBeTruthy();
+
+  // Trigger fast offline v2 review via API
+  const revResp = await request.post("/api/v2/review", {
+    data: { refresh_market: false, trigger: "e2e" },
+  });
+  expect(revResp.ok()).toBeTruthy();
+
+  // 1. Open Action Desk
+  await page.goto("/");
+  await expect(page.getByText("Personal CIO Action Plan")).toBeVisible();
+  await expect(page.getByText("Your Holdings & Living Theses")).toBeVisible();
+  await expect(page.getByText("WEAKCO").first()).toBeVisible();
+
+  // Expand Layer 2 ("Why & 3Y Math") on the top recommendation
+  await page.getByRole("button", { name: "Why & 3Y Math" }).first().click();
+  await expect(
+    page.getByText("Manual Groww Execution Ticket & Friction Audit"),
+  ).toBeVisible();
+
+  await page.screenshot({
+    path: "../../data/overview-desktop.png",
+    fullPage: true,
+  });
+
+  // Open Layer 3 Stock Dossier Drawer
+  await page.getByRole("button", { name: "AI Dossier" }).first().click();
+  await expect(page.getByText("Executive Investment Verdict")).toBeVisible();
+  await page.getByRole("button", { name: "Close dossier" }).click();
+
+  // 2. Market Radar & Head-to-Head 3Y After-Tax Switch Simulator
+  await page.getByRole("button", { name: "Market Radar" }).first().click();
+  await expect(
+    page.getByText("Head-to-Head 3-Year After-Tax Switch Simulator"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Compare 3Y After-Tax" }).click();
+  await expect(page.getByText("3Y Net Delta:")).toBeVisible();
+
+  // 3. Advisor & History Chat
+  await page.getByRole("button", { name: "Advisor & History" }).first().click();
+  await expect(
+    page.getByText("Ask Your Personal Investment Advisor"),
+  ).toBeVisible();
+  await page
+    .getByPlaceholder(/Should I sell WEAKCO/i)
+    .fill("Compare WEAKCO vs SUPERCO");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(page.getByText("Review Journal")).toBeVisible();
+
+  // 4. Wealth & Tax + Settings Modal
+  await page.getByRole("button", { name: "Wealth & Tax" }).first().click();
+  await expect(
+    page.getByText("Wealth Compounding & Benchmark Truth"),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Open Settings" }).click();
+  await expect(
+    page.getByText("Advisor Settings, Schedule & Connections"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Auto-Schedule & Resume" }).click();
+  await expect(
+    page.getByText("Periodic Review Cadence (Works with On-Demand Start/Resume)"),
+  ).toBeVisible();
+  await page.screenshot({
+    path: "../../data/dashboard-e2e.png",
+    fullPage: true,
+  });
 });

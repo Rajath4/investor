@@ -2,8 +2,11 @@
 
 import hashlib
 import json
+import logging
+import os
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 from uuid import uuid4
 from sqlalchemy import (
     create_engine,
@@ -105,8 +108,12 @@ event.listen(Record, "before_delete", immutable)
 
 
 def database(url):
+    if url.startswith("sqlite:///") and url != "sqlite:///:memory:":
+        raw_path = url[len("sqlite:///") :]
+        if raw_path:
+            Path(raw_path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
     opts = (
-        {"connect_args": {"check_same_thread": False}}
+        {"connect_args": {"check_same_thread": False, "timeout": 15}}
         if url.startswith("sqlite")
         else {}
     )
@@ -116,6 +123,12 @@ def database(url):
         @event.listens_for(engine, "connect")
         def sqlite_connect(connection, _):
             connection.isolation_level = None
+            try:
+                connection.exec_driver_sql("PRAGMA journal_mode=WAL")
+                connection.exec_driver_sql("PRAGMA synchronous=NORMAL")
+                connection.exec_driver_sql("PRAGMA busy_timeout=5000")
+            except Exception:
+                pass
 
         @event.listens_for(engine, "begin")
         def sqlite_begin(connection):
@@ -124,7 +137,35 @@ def database(url):
     return engine, sessionmaker(engine, expire_on_commit=False)
 
 
-engine, Session = database(settings.database_url)
+def _resolve_active_database(configured_url: str):
+    """Support on-demand local launch without requiring Docker PostgreSQL 24x7."""
+    is_local_pg = configured_url.startswith("postgresql") and any(
+        host in configured_url for host in ("localhost", "127.0.0.1")
+    )
+    require_pg = getattr(settings, "require_postgres", False) or os.environ.get(
+        "REQUIRE_POSTGRES", ""
+    ).lower() in ("1", "true", "yes")
+    if is_local_pg and not require_pg:
+        try:
+            probe_engine = create_engine(
+                configured_url, connect_args={"connect_timeout": 1}
+            )
+            with probe_engine.connect() as conn:
+                conn.exec_driver_sql("SELECT 1")
+            probe_engine.dispose()
+            return database(configured_url)
+        except Exception:
+            fallback_path = Path(__file__).resolve().parents[1] / "data" / "advisor.db"
+            fallback_url = f"sqlite:///{fallback_path}"
+            logging.getLogger("maximum_delta.db").info(
+                "Local Postgres is offline; using on-demand SQLite WAL store at %s",
+                fallback_path,
+            )
+            return database(fallback_url)
+    return database(configured_url)
+
+
+engine, Session = _resolve_active_database(settings.database_url)
 
 
 def migrate(engine=engine):
