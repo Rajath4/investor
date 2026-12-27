@@ -48,8 +48,8 @@ class AdvisorSettings(BaseModel):
 
     # Gemini Low-Cost Family AI Configuration
     ai_enabled: bool = Field(default=True)
-    gemini_fast_model: str = Field(default="gemini-2.5-flash")
-    gemini_deep_model: str = Field(default="gemini-2.5-flash")
+    gemini_fast_model: str = Field(default="gemini-3.1-flash-lite")
+    gemini_deep_model: str = Field(default="gemini-3.1-flash-lite")
     materiality_cache_days: int = Field(default=14, ge=0, le=90)
     materiality_price_move_pct: float = Field(default=0.08, ge=0.01, le=0.50)
     monthly_ai_budget_usd: float = Field(default=5.0, ge=0.0, le=500.0)
@@ -137,6 +137,10 @@ def get_advisor_settings(session) -> AdvisorSettings:
         return defaults
     try:
         raw = json.loads(row.value_json)
+        # Auto-migrate retired Gemini 2.x defaults to fast live Gemini 3.1 Flash Lite
+        for mf in ("gemini_fast_model", "gemini_deep_model"):
+            if raw.get(mf) in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+                raw[mf] = "gemini-3.1-flash-lite"
         return AdvisorSettings(**raw)
     except Exception:
         return AdvisorSettings()

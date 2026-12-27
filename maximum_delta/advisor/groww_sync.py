@@ -56,14 +56,36 @@ def sync_groww_portfolio(
     ts_now = stamp()
     now_dt = datetime.fromisoformat(ts_now.replace("Z", "+00:00"))
 
-    # 1. Normalize Groww holdings and ensure every instrument exists without ISIN collisions.
+    # 1. Separate active tradable NSE/BSE holdings from untradable/unlisted demat ISINs
     broker_holdings: dict[str, dict] = {}
+    inactive_demat_holdings: list[dict] = []
     for h in raw_holdings or []:
         qty = _safe_float(h.get("quantity"), 0.0)
         avg_p = _safe_float(h.get("average_price"), 0.0)
         isin = str(h.get("isin") or "").strip().upper()
-        sym = str(h.get("trading_symbol") or isin or "UNKNOWN").strip().upper()
-        ex = str(h.get("exchange") or "NSE").strip().upper()
+        raw_tsym = h.get("trading_symbol")
+        tradable_ex = h.get("tradable_exchanges")
+        is_untradable = (
+            not raw_tsym
+            or str(raw_tsym).strip().upper() in ("", "NONE", "NULL")
+            or (tradable_ex is not None and len(tradable_ex) == 0)
+            or ( "tradable_exchanges" in h and tradable_ex is None and not raw_tsym )
+        )
+        if is_untradable:
+            if qty > 0:
+                inactive_demat_holdings.append(
+                    {
+                        "isin": isin or "UNKNOWN",
+                        "quantity": qty,
+                        "average_price": avg_p,
+                        "book_cost_inr": round(qty * avg_p, 2),
+                        "note": "Unlisted / untradable demat scrip on Groww (excluded from active NSE/BSE trading)",
+                    }
+                )
+            continue
+
+        sym = str(raw_tsym).strip().upper()
+        ex = str(h.get("exchange") or (tradable_ex[0] if isinstance(tradable_ex, list) and tradable_ex else "NSE")).strip().upper()
         if ex not in ("NSE", "BSE"):
             ex = "NSE"
         canon = ensure_instrument(
@@ -73,6 +95,7 @@ def sync_groww_portfolio(
             company_name=h.get("company_name") or sym,
             source="Groww Portfolio Sync",
         )
+        real_ltp = _safe_float(h.get("ltp") or h.get("last_price"), 0.0)
         if qty > 0:
             prev = broker_holdings.get(canon)
             if prev:
@@ -86,7 +109,7 @@ def sync_groww_portfolio(
                     "company_name": h.get("company_name") or sym,
                     "quantity": tot_q,
                     "average_price": avg_combined,
-                    "ltp": _safe_float(h.get("ltp") or h.get("last_price"), avg_p),
+                    "ltp": real_ltp if real_ltp > 0 else prev.get("ltp", 0.0),
                 }
             else:
                 broker_holdings[canon] = {
@@ -95,10 +118,11 @@ def sync_groww_portfolio(
                     "company_name": h.get("company_name") or sym,
                     "quantity": qty,
                     "average_price": max(avg_p, 0.01),
-                    "ltp": _safe_float(h.get("ltp") or h.get("last_price"), max(avg_p, 0.01)),
+                    "ltp": real_ltp,
                 }
 
-    # Try ingesting live quotes directly from Groww holding LTP or quote API so valuation is immediate.
+    session.commit()  # release write lock before per-holding network quote calls
+    # Only ingest a Groww quote when Groww actually returns a real live LTP (never fake avg_price as LTP!).
     quotes_ingested = 0
     for canon, bh in broker_holdings.items():
         ex, tsym = canon.split(":", 1)
@@ -108,6 +132,7 @@ def sync_groww_portfolio(
             q_ltp = _safe_float((q or {}).get("last_price") or (q or {}).get("ltp"), 0.0)
             if q_ltp > 0:
                 ltp = q_ltp
+                bh["ltp"] = q_ltp
         except Exception:
             pass
         if ltp and ltp > 0:
@@ -116,7 +141,7 @@ def sync_groww_portfolio(
                 "price",
                 canon,
                 {"open": ltp, "high": ltp, "low": ltp, "close": ltp, "volume": 0.0},
-                source="Groww Live Valuation",
+                source="Groww Live Quote",
                 event_time=ts_now,
                 published_time=ts_now,
                 effective_time=ts_now,
@@ -360,6 +385,7 @@ def sync_groww_portfolio(
     # 4. Verify any open Advisor Action Plan items that match the synced trades!
     verified_actions = _verify_executed_action_tickets(session, applied_events)
 
+    session.commit()
     # 5. Refresh 3Y historical bars, Indian fundamentals & latest news for all held stocks!
     held_symbols = list(broker_holdings.keys())
     market_refresh_summary = {"refreshed": 0}
@@ -373,6 +399,22 @@ def sync_groww_portfolio(
             news_symbols=set(held_symbols),
         )
 
+        # Ensure every synced holding has at least an initial valuation price if offline/unindexed
+        for canon, bh in broker_holdings.items():
+            if not latest(session, "price", canon):
+                fallback_p = bh.get("ltp") or bh["average_price"]
+                if fallback_p and fallback_p > 0:
+                    append(
+                        session,
+                        "price",
+                        canon,
+                        {"open": fallback_p, "high": fallback_p, "low": fallback_p, "close": fallback_p, "volume": 0.0},
+                        source="Groww Cost Basis Fallback",
+                        event_time=ts_now,
+                        published_time=ts_now,
+                        effective_time=ts_now,
+                    )
+
     final_state = portfolio(session)
     from ..db import digest
 
@@ -382,6 +424,7 @@ def sync_groww_portfolio(
         "groww",
         {
             "holdings": list(broker_holdings.values()),
+            "inactive_demat_holdings": inactive_demat_holdings,
             "cash": broker_cash,
             "positions": raw_positions,
             "orders_checked": len(raw_orders),
@@ -404,6 +447,7 @@ def sync_groww_portfolio(
         "status": "synced",
         "bootstrapped": bootstrapped,
         "holdings_count": len(final_state["holdings"]),
+        "inactive_demat_count": len(inactive_demat_holdings),
         "cash": final_state["cash"],
         "capital": final_state["capital"],
         "quotes_ingested": quotes_ingested,

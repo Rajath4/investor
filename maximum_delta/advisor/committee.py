@@ -16,6 +16,7 @@ Cost controls:
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import os
 import time
 from urllib.parse import quote
 import httpx
@@ -29,11 +30,14 @@ logger = logging.getLogger("maximum_delta.advisor.committee")
 
 # Official approximate USD per 1M token pricing for low-cost Gemini family tracking
 GEMINI_PRICING_PER_M: dict[str, tuple[float, float]] = {
+    "gemini-3.1-flash-lite": (0.075, 0.30),
+    "gemini-flash-lite-latest": (0.075, 0.30),
+    "gemini-3.5-flash-lite": (0.075, 0.30),
+    "gemini-3.8-flash": (0.15, 0.60),
+    "gemini-flash-latest": (0.15, 0.60),
+    "gemini-pro-latest": (1.25, 10.00),
     "gemini-2.5-flash": (0.15, 0.60),
-    "gemini-2.5-flash-lite": (0.075, 0.30),
     "gemini-2.0-flash": (0.10, 0.40),
-    "gemini-2.5-pro": (1.25, 10.00),
-    "gemini-1.5-flash": (0.075, 0.30),
 }
 
 
@@ -96,6 +100,8 @@ def call_gemini_json(
 ) -> tuple[dict | None, dict]:
     """Invoke Gemini JSON mode with automatic model fallback and exact cost ledgering."""
     api_key = resolve_secret("GEMINI_API_KEY")
+    if os.environ.get("ADVISOR_DISABLE_AI") == "1":
+        return None, {"status": "skipped_ai_disabled", "cost_usd": 0.0}
     if not cfg.ai_enabled or not api_key:
         return None, {"status": "skipped_no_key", "cost_usd": 0.0}
 
@@ -103,8 +109,14 @@ def call_gemini_json(
     if spent >= cfg.monthly_ai_budget_usd:
         return None, {"status": "budget_capped", "cost_usd": 0.0, "spent_usd": spent}
 
+    # Prioritize fast, responsive live Gemini Flash models
+    normalized_pref = (
+        "gemini-3.1-flash-lite"
+        if preferred_model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash")
+        else preferred_model
+    )
     candidates = []
-    for m in (preferred_model, "gemini-2.5-flash", "gemini-2.0-flash"):
+    for m in (normalized_pref, "gemini-3.1-flash-lite", "gemini-flash-lite-latest"):
         if m and m not in candidates:
             candidates.append(m)
 
@@ -127,13 +139,13 @@ def call_gemini_json(
         }
         started = time.monotonic()
         try:
-            with httpx.Client(timeout=35, transport=transport) as client:
+            with httpx.Client(timeout=20, transport=transport) as client:
                 resp = client.post(
                     url,
                     headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                     json=body,
                 )
-                if resp.status_code in (404, 429, 503):
+                if resp.status_code in (400, 404, 429, 503):
                     last_err = f"HTTP_{resp.status_code}_{model_name}"
                     continue
                 resp.raise_for_status()

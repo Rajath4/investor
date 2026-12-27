@@ -5,6 +5,7 @@ os.environ["GROWW_ACCESS_TOKEN"] = ""
 os.environ["AI_PROVIDERS"] = "[]"
 os.environ["DATA_FEEDS"] = "[]"
 os.environ["SCHEDULER_ENABLED"] = "false"
+os.environ["ADVISOR_DISABLE_AI"] = "1"
 
 import pytest
 from maximum_delta.db import database, migrate

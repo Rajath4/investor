@@ -27,6 +27,7 @@ from .universe_seed import canonical_key, ensure_instrument
 logger = logging.getLogger("maximum_delta.advisor.market_data")
 CACHE_ROOT = Path(__file__).resolve().parents[2] / "data" / "cache" / "market"
 
+YAHOO_USER_AGENT = "Mozilla/5.0"
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -60,97 +61,198 @@ def _disk_put(namespace: str, key: str, payload: dict | str):
         pass
 
 
-def _yahoo_ticker(canon: str) -> str:
+def _yahoo_ticker_candidates(canon: str) -> list[str]:
     if canon == "NIFTY500TRI":
-        return "^CRSLDX"
+        return ["^CRSLDX"]
     if canon == "NIFTYMIDCAP150TRI":
-        return "MID150BEES.NS"
+        return ["MID150BEES.NS"]
     ex, sym = canon.split(":", 1) if ":" in canon else ("NSE", canon)
-    suffix = ".BO" if ex == "BSE" else ".NS"
-    return f"{sym}{suffix}"
+    if sym.startswith("INE") and len(sym) == 12:
+        return []
+    primary = f"{sym}.BO" if ex == "BSE" else f"{sym}.NS"
+    alt = f"{sym}.NS" if ex == "BSE" else f"{sym}.BO"
+    return [primary, alt]
 
 
-def fetch_yahoo_chart(canon: str, range_str: str = "3y", ttl_seconds: int = 14400) -> dict | None:
-    """Fetch 3Y daily OHLCV bars from Yahoo Finance v8 chart endpoint with local disk cache."""
-    yf_sym = _yahoo_ticker(canon)
-    cache_key = f"{yf_sym}:{range_str}:1d"
+def fetch_yahoo_chart(
+    canon: str,
+    range_str: str = "3y",
+    ttl_seconds: int = 14400,
+    allow_fallback: bool = True,
+) -> dict | None:
+    """Fetch 3Y daily OHLCV bars from Yahoo Finance v8 chart endpoint (with NSE -> BSE fallback)."""
+    candidates = _yahoo_ticker_candidates(canon)
+    if not candidates:
+        return None
+    cache_key = f"{canon}:{range_str}:1d"
     cached = _disk_get("yf_chart", cache_key, ttl_seconds=ttl_seconds)
     if isinstance(cached, dict):
         return cached
 
-    urls = [
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{quote_plus(yf_sym)}?range={range_str}&interval=1d&includeAdjustedClose=true",
-        f"https://query2.finance.yahoo.com/v8/finance/chart/{quote_plus(yf_sym)}?range={range_str}&interval=1d&includeAdjustedClose=true",
-    ]
-    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
-    for url in urls:
-        try:
-            with httpx.Client(timeout=10, follow_redirects=True) as client:
-                resp = client.get(url, headers=headers)
-                if resp.status_code != 200:
+    headers = {"User-Agent": YAHOO_USER_AGENT, "Accept": "application/json"}
+    for yf_sym in candidates:
+        urls = [
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{quote_plus(yf_sym)}?range={range_str}&interval=1d&includeAdjustedClose=true",
+            f"https://query2.finance.yahoo.com/v8/finance/chart/{quote_plus(yf_sym)}?range={range_str}&interval=1d&includeAdjustedClose=true",
+        ]
+        for url in urls:
+            try:
+                with httpx.Client(timeout=10, follow_redirects=True) as client:
+                    resp = client.get(url, headers=headers)
+                    if resp.status_code != 200:
+                        continue
+                    body = resp.json()
+                result = ((body.get("chart") or {}).get("result") or [None])[0]
+                if not result or not result.get("timestamp"):
                     continue
-                body = resp.json()
-            result = ((body.get("chart") or {}).get("result") or [None])[0]
-            if not result or not result.get("timestamp"):
+                timestamps = result["timestamp"]
+                quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+                adj_list = ((result.get("indicators") or {}).get("adjclose") or [{}])[0].get("adjclose") or []
+                opens = quote.get("open") or []
+                highs = quote.get("high") or []
+                lows = quote.get("low") or []
+                closes = quote.get("close") or []
+                volumes = quote.get("volume") or []
+                meta = result.get("meta") or {}
+
+                bars = []
+                for idx, ts_epoch in enumerate(timestamps):
+                    try:
+                        c_raw = closes[idx]
+                        o_raw = opens[idx] if idx < len(opens) else c_raw
+                        h_raw = highs[idx] if idx < len(highs) else c_raw
+                        l_raw = lows[idx] if idx < len(lows) else c_raw
+                        v_raw = volumes[idx] if idx < len(volumes) else 0
+                        if c_raw is None or c_raw <= 0:
+                            continue
+                        adj_c = adj_list[idx] if idx < len(adj_list) and adj_list[idx] else c_raw
+                        factor = float(adj_c) / float(c_raw) if c_raw and adj_c and adj_c > 0 else 1.0
+                        c_val = round(float(c_raw) * factor, 4)
+                        o_val = round(float(o_raw or c_raw) * factor, 4)
+                        h_val = round(max(float(h_raw or c_raw) * factor, o_val, c_val), 4)
+                        l_val = round(min(float(l_raw or c_raw) * factor, o_val, c_val), 4)
+                        if min(o_val, h_val, l_val, c_val) <= 0:
+                            continue
+                        dt = datetime.fromtimestamp(int(ts_epoch), tz=timezone.utc).replace(
+                            hour=10, minute=30, second=0, microsecond=0
+                        )
+                        bars.append(
+                            {
+                                "ts": dt.isoformat(),
+                                "date": dt.strftime("%Y-%m-%d"),
+                                "open": o_val,
+                                "high": h_val,
+                                "low": l_val,
+                                "close": c_val,
+                                "volume": max(0.0, float(v_raw or 0)),
+                            }
+                        )
+                    except (TypeError, ValueError, IndexError):
+                        continue
+
+                if bars:
+                    payload = {
+                        "symbol": canon,
+                        "yf_symbol": yf_sym,
+                        "long_name": meta.get("longName") or meta.get("shortName"),
+                        "regular_price": meta.get("regularMarketPrice"),
+                        "bars": bars,
+                    }
+                    _disk_put("yf_chart", cache_key, payload)
+                    return payload
+            except Exception as exc:
+                logger.debug("yahoo_chart_error symbol=%s err=%s", canon, type(exc).__name__)
+    # Fallback to Screener.in 3-year daily price chart for newly listed/renamed NSE/BSE stocks (e.g. SWANDEF)
+    if not allow_fallback:
+        return None
+    return fetch_screener_chart(canon, ttl_seconds=ttl_seconds)
+
+
+def fetch_screener_chart(canon: str, ttl_seconds: int = 14400) -> dict | None:
+    """Fallback daily price & volume history from Screener.in chart API for Indian stocks not on Yahoo."""
+    _, sym = canon.split(":", 1) if ":" in canon else ("NSE", canon)
+    if sym.startswith("INE") and len(sym) == 12:
+        return None
+    cache_key = f"screener_chart:{sym}"
+    cached = _disk_get("yf_chart", cache_key, ttl_seconds=ttl_seconds)
+    if isinstance(cached, dict):
+        return cached
+    headers = {"User-Agent": YAHOO_USER_AGENT, "Accept": "application/json"}
+    try:
+        with httpx.Client(timeout=10, follow_redirects=True) as client:
+            sr = client.get(
+                f"https://www.screener.in/api/company/search/?q={quote_plus(sym)}",
+                headers=headers,
+            )
+            if sr.status_code != 200:
+                return None
+            matches = sr.json()
+            if not isinstance(matches, list) or not matches:
+                return None
+            comp = next(
+                (
+                    m
+                    for m in matches
+                    if f"/{sym.upper()}/" in str(m.get("url", "")).upper()
+                ),
+                matches[0],
+            )
+            cid = comp.get("id")
+            if not cid:
+                return None
+            cr = client.get(
+                f"https://www.screener.in/api/company/{cid}/chart/?q=Price-DMA50-DMA200-Volume&days=1095",
+                headers=headers,
+            )
+            if cr.status_code != 200:
+                return None
+            datasets = cr.json().get("datasets") or []
+        price_ds = next((d for d in datasets if d.get("metric") == "Price"), None)
+        vol_ds = next((d for d in datasets if d.get("metric") == "Volume"), None)
+        if not price_ds or not price_ds.get("values"):
+            return None
+        vol_by_date = {
+            row[0]: float(row[1] or 0)
+            for row in (vol_ds.get("values") if vol_ds else [])
+            if isinstance(row, list) and len(row) >= 2
+        }
+        bars = []
+        for row in price_ds["values"]:
+            if not isinstance(row, list) or len(row) < 2:
                 continue
-            timestamps = result["timestamp"]
-            quote = ((result.get("indicators") or {}).get("quote") or [{}])[0]
-            adj_list = ((result.get("indicators") or {}).get("adjclose") or [{}])[0].get("adjclose") or []
-            opens = quote.get("open") or []
-            highs = quote.get("high") or []
-            lows = quote.get("low") or []
-            closes = quote.get("close") or []
-            volumes = quote.get("volume") or []
-            meta = result.get("meta") or {}
-
-            bars = []
-            for idx, ts_epoch in enumerate(timestamps):
-                try:
-                    c_raw = closes[idx]
-                    o_raw = opens[idx] if idx < len(opens) else c_raw
-                    h_raw = highs[idx] if idx < len(highs) else c_raw
-                    l_raw = lows[idx] if idx < len(lows) else c_raw
-                    v_raw = volumes[idx] if idx < len(volumes) else 0
-                    if c_raw is None or c_raw <= 0:
-                        continue
-                    # Apply split/bonus adjustment factor cleanly across OHLC so historical returns have zero split jumps.
-                    adj_c = adj_list[idx] if idx < len(adj_list) and adj_list[idx] else c_raw
-                    factor = float(adj_c) / float(c_raw) if c_raw and adj_c and adj_c > 0 else 1.0
-                    c_val = round(float(c_raw) * factor, 4)
-                    o_val = round(float(o_raw or c_raw) * factor, 4)
-                    h_val = round(max(float(h_raw or c_raw) * factor, o_val, c_val), 4)
-                    l_val = round(min(float(l_raw or c_raw) * factor, o_val, c_val), 4)
-                    if min(o_val, h_val, l_val, c_val) <= 0:
-                        continue
-                    dt = datetime.fromtimestamp(int(ts_epoch), tz=timezone.utc).replace(
-                        hour=10, minute=30, second=0, microsecond=0
-                    )
-                    bars.append(
-                        {
-                            "ts": dt.isoformat(),
-                            "date": dt.strftime("%Y-%m-%d"),
-                            "open": o_val,
-                            "high": h_val,
-                            "low": l_val,
-                            "close": c_val,
-                            "volume": max(0.0, float(v_raw or 0)),
-                        }
-                    )
-                except (TypeError, ValueError, IndexError):
+            d_str, p_str = str(row[0]), row[1]
+            try:
+                p_val = round(float(p_str), 4)
+                if p_val <= 0:
                     continue
-
-            if bars:
-                payload = {
-                    "symbol": canon,
-                    "yf_symbol": yf_sym,
-                    "long_name": meta.get("longName") or meta.get("shortName"),
-                    "regular_price": meta.get("regularMarketPrice"),
-                    "bars": bars,
-                }
-                _disk_put("yf_chart", cache_key, payload)
-                return payload
-        except Exception as exc:
-            logger.debug("yahoo_chart_error symbol=%s err=%s", canon, type(exc).__name__)
+                dt = datetime.strptime(d_str, "%Y-%m-%d").replace(
+                    hour=10, minute=30, tzinfo=timezone.utc
+                )
+                bars.append(
+                    {
+                        "ts": dt.isoformat(),
+                        "date": d_str,
+                        "open": p_val,
+                        "high": p_val,
+                        "low": p_val,
+                        "close": p_val,
+                        "volume": vol_by_date.get(d_str, 0.0),
+                    }
+                )
+            except (ValueError, TypeError):
+                continue
+        if bars:
+            payload = {
+                "symbol": canon,
+                "yf_symbol": f"Screener:{sym}",
+                "long_name": comp.get("name") or sym,
+                "regular_price": bars[-1]["close"],
+                "bars": bars,
+            }
+            _disk_put("yf_chart", cache_key, payload)
+            return payload
+    except Exception as exc:
+        logger.debug("screener_chart_error symbol=%s err=%s", canon, type(exc).__name__)
     return None
 
 

@@ -201,7 +201,7 @@ def get_job_status(job_id: str, session=Depends(_session, scope="function")):
 async def stream_job(job_id: str):
     async def event_gen():
         last_key = ""
-        for _ in range(180):
+        for _ in range(1500):
             with Session() as session:
                 job = get_job(session, job_id)
             if not job:

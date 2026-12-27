@@ -10,6 +10,7 @@ import numpy as np
 from ..corporate_actions import adjusted_history
 from ..db import latest, records, stamp
 from ..market import features as price_features, fundamentals as fund_features
+from .outlook import build_outlook, compute_vol_stats
 
 
 def implied_growth_reverse_dcf(
@@ -116,6 +117,18 @@ def scan_forensics(
     score = 100
     flags = []
     is_financial = any(w in (sector or "").lower() for w in ("bank", "nbfc", "lending", "finance"))
+
+    roce = vals.get("roce")
+    roe = vals.get("roe")
+    margin = vals.get("margin")
+    if (roce is not None and roce < 0) or (roe is not None and roe < -0.05):
+        score -= 22
+        flags.append(
+            f"Negative return on capital (ROCE {(roce or 0)*100:.1f}%, ROE {(roe or 0)*100:.1f}%)"
+        )
+    if margin is not None and margin < 0 and not is_financial:
+        score -= 18
+        flags.append(f"Operating margin is negative ({margin*100:.1f}%)")
 
     cc = vals.get("cash_conversion")
     if cc is not None and not is_financial:
@@ -276,10 +289,16 @@ def classify_lenses_and_baseline_cagr(
             reasons.append("Tracked equity")
 
     # Estimate realistic 3-Year Base CAGR grounded in growth, ROCE, valuation edge & forensic health
+    # Guard against low-base insolvency/turnaround growth distortion when ROCE/margins are negative
+    has_negative_economics = (roce is not None and roce < 0) or (
+        vals.get("margin") is not None and vals.get("margin") < 0
+    )
     growth_candidates = [
         g for g in (eps_g, rev_g, prof_3y, sales_3y) if isinstance(g, (int, float)) and math.isfinite(g)
     ]
-    if growth_candidates:
+    if has_negative_economics:
+        core_growth = 0.08
+    elif growth_candidates:
         # Shrink extreme single-quarter spikes toward sustainable 3Y compounding rates
         trimmed = [max(-0.15, min(0.42, g)) for g in growth_candidates]
         core_growth = float(np.median(trimmed)) * 0.65 + 0.12 * 0.35
@@ -322,6 +341,21 @@ def classify_lenses_and_baseline_cagr(
     }
 
 
+def build_profile(canon: str, inst: dict, vals: dict, rel_60: float) -> dict:
+    """Valuation, forensic and lens profile from a flat values dict (prices + fundamentals)."""
+    is_etf = inst.get("instrument_type") == "etf"
+    obs_parts = [
+        vals[k]
+        for k in ("eps_growth", "profit_cagr_3y", "revenue_growth", "sales_cagr_3y")
+        if isinstance(vals.get(k), (int, float))
+    ]
+    obs_g = float(np.median(obs_parts)) if obs_parts else None
+    rdcf = evaluate_reverse_dcf(vals.get("pe"), obs_g, is_etf=is_etf)
+    forensic = scan_forensics(vals, inst.get("sector", ""), is_etf=is_etf)
+    profile = classify_lenses_and_baseline_cagr(canon, inst, vals, rdcf, forensic, rel_60)
+    return {"reverse_dcf": rdcf, "forensic": forensic, **profile}
+
+
 def scan_universe(session, cutoff: str | None = None) -> list[dict]:
     """Scan all active instruments and return rich investor profiles sorted by conviction."""
     cutoff = stamp(cutoff)
@@ -351,6 +385,7 @@ def scan_universe(session, cutoff: str | None = None) -> list[dict]:
             vals["market_cap"] = float(inst["market_cap"])
 
         last_ts = bars[-1]["event_time"]
+        closes = [float(b["data"]["close"]) for b in bars]
         age_hours = (
             datetime.fromisoformat(cutoff) - datetime.fromisoformat(last_ts)
         ).total_seconds() / 3600.0
@@ -374,6 +409,7 @@ def scan_universe(session, cutoff: str | None = None) -> list[dict]:
                 "evidence_count": len(ev_rows),
                 "latest_fundamental_time": f_rows[-1]["event_time"] if f_rows else None,
                 "latest_evidence_hash": ev_rows[-1]["content_hash"] if ev_rows else "",
+                "vol_stats": compute_vol_stats(closes),
             }
         )
 
@@ -398,11 +434,10 @@ def scan_universe(session, cutoff: str | None = None) -> list[dict]:
         ]
         obs_g = float(np.median(obs_g_parts)) if obs_g_parts else None
 
-        rdcf = evaluate_reverse_dcf(vals.get("pe"), obs_g, is_etf=is_etf)
-        forensic = scan_forensics(vals, item["sector"], is_etf=is_etf)
-        profile = classify_lenses_and_baseline_cagr(
-            item["symbol"], item, vals, rdcf, forensic, rel_60
-        )
+        built = build_profile(item["symbol"], item, vals, rel_60)
+        rdcf, forensic = built["reverse_dcf"], built["forensic"]
+        profile = {k: v for k, v in built.items() if k not in ("reverse_dcf", "forensic")}
+        profile["outlook"] = build_outlook(item["vol_stats"], profile["base_3y_cagr"], is_etf)
 
         # Attach cached living thesis if available
         stored_thesis = latest(session, "living_thesis", item["symbol"], cutoff=cutoff)

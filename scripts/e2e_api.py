@@ -12,6 +12,7 @@ with tempfile.TemporaryDirectory() as directory:
     os.environ["GROWW_API_KEY"] = ""
     os.environ["GROWW_API_SECRET"] = ""
     os.environ["GEMINI_API_KEY"] = ""
+    os.environ["ADVISOR_DISABLE_AI"] = "1"
     os.environ["AI_PROVIDERS"] = "[]"
     os.environ["DATA_FEEDS"] = "[]"
     os.environ["WEB_ORIGIN"] = "http://127.0.0.1:3101"

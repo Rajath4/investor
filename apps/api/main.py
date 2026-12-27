@@ -90,17 +90,18 @@ app.add_middleware(
 @app.middleware("http")
 async def local_origin(request: Request, call_next):
     origin = request.headers.get("origin")
+    is_loopback_origin = bool(
+        origin
+        and (
+            origin.startswith("http://localhost:")
+            or origin.startswith("http://127.0.0.1:")
+            or origin == settings.web_origin
+        )
+    )
     if (
         request.method not in ("GET", "HEAD", "OPTIONS")
         and origin
-        and origin
-        not in (
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            "http://localhost:8000",
-            "http://127.0.0.1:8000",
-            settings.web_origin,
-        )
+        and not is_loopback_origin
     ):
         return JSONResponse(
             {"detail": "Cross-origin writes are disabled"}, status_code=403

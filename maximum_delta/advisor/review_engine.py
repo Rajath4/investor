@@ -14,6 +14,7 @@ from .committee import (
 )
 from .market_data import refresh_universe_data
 from .quant_brain import scan_universe
+from .outlook import build_outlook
 from .settings_store import (
     credentials_health,
     get_advisor_settings,
@@ -53,6 +54,7 @@ def run_full_advisor_review(
     if progress_cb:
         progress_cb(14, "Preparing unrestricted Indian Stock & ETF opportunity universe...")
     universe_keys = seed_default_universe(session, extra_symbols=cfg.watchlist)
+    session.commit()  # release the SQLite write lock before slow network / AI work
     state = portfolio(session)
     held_keys = [h["symbol"] for h in state["holdings"]]
     all_tracked = sorted(set(universe_keys) | set(held_keys))
@@ -75,6 +77,7 @@ def run_full_advisor_review(
             if progress_cb
             else None,
         )
+        session.commit()
         state = portfolio(session)
 
     if progress_cb:
@@ -131,6 +134,7 @@ def run_full_advisor_review(
             transport=transport,
         )
         dossiers[sym] = dossier
+        session.commit()
         if meta.get("cached"):
             cache_hits += 1
         else:
@@ -340,6 +344,13 @@ def enrich_holdings_with_intelligence(
             )
 
         tot_q = lt_qty + st_qty
+        thesis_cagr = thesis.get("base_3y_cagr", prof.get("base_3y_cagr", 0.14))
+        holding_outlook = build_outlook(
+            prof.get("vol_stats"),
+            thesis_cagr,
+            prof.get("instrument_type") == "etf",
+            position_value=mkt_val,
+        )
         lt_share = (lt_qty / tot_q) if tot_q > 0 else 0.0
         if lt_share >= 0.999:
             ltcg_badge = "100% LTCG"
@@ -365,7 +376,8 @@ def enrich_holdings_with_intelligence(
                 "weight": round(weight, 4),
                 "thesis_status": thesis.get("thesis_status", "strong" if prof.get("quant_score", 65) >= 68 else "watch"),
                 "conviction": thesis.get("conviction", round(min(9.0, max(5.0, prof.get("quant_score", 65) / 11.0)), 1)),
-                "expected_3y_cagr": thesis.get("base_3y_cagr", prof.get("base_3y_cagr", 0.14)),
+                "expected_3y_cagr": thesis_cagr,
+                "outlook": holding_outlook,
                 "one_line_verdict": thesis.get("one_line_verdict") or "; ".join(prof.get("reasons", [])[:1]) or "Tracked holding",
                 "reverse_dcf": prof.get("reverse_dcf"),
                 "forensic": prof.get("forensic"),
@@ -392,6 +404,8 @@ def build_overview_payload(session) -> dict:
 
     cfg = get_advisor_settings(session)
     creds = credentials_health()
+    if len(records(session, "instrument")) < 10:
+        seed_default_universe(session, extra_symbols=cfg.watchlist)
     state = portfolio(session)
     scanned = scan_universe(session)
     profiles_by_sym = {p["symbol"]: p for p in scanned}
@@ -479,7 +493,16 @@ def build_overview_payload(session) -> dict:
             for r in all_reviews[:25]
         ],
         "hindsight": hindsight_items[::-1],
-        "radar": scanned,
+        "radar": [
+            {
+                "symbol": c["symbol"],
+                "trading_symbol": c["trading_symbol"],
+                "company_name": c["company_name"],
+                "instrument_type": c["instrument_type"],
+                "base_3y_cagr": c["base_3y_cagr"],
+            }
+            for c in scanned
+        ],
         "tax_summary": tax_sum,
         "performance": perf,
         "schedule": sched,
@@ -489,6 +512,7 @@ def build_overview_payload(session) -> dict:
             "synced_at": sync_rec["event_time"] if sync_rec else None,
             "bootstrapped": sync_rec["data"].get("bootstrapped") if sync_rec else False,
             "verified_actions": sync_rec["data"].get("verified_actions", []) if sync_rec else [],
+            "inactive_demat_holdings": sync_rec["data"].get("inactive_demat_holdings", []) if sync_rec else [],
         },
         "ai_budget": {
             "monthly_spent_usd": spent_usd,

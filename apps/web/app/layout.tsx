@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className="bg-[#f5f7f3] text-[#1c2e24] antialiased selection:bg-[#2d6a4f]/15">
+      <body className="bg-slate-50 text-slate-900 antialiased selection:bg-emerald-600/15">
         {children}
       </body>
     </html>

@@ -15,6 +15,13 @@ from maximum_delta.advisor.chat_agent import ask_personal_advisor
 from maximum_delta.advisor.committee import analyze_stock_committee
 from maximum_delta.advisor.groww_sync import sync_groww_portfolio
 from maximum_delta.advisor.market_data import refresh_universe_data
+from maximum_delta.advisor.finder_memo import make_memo_fn
+from maximum_delta.advisor.market_finder import (
+    build_swap_report,
+    latest_run,
+    run_market_scan,
+)
+from maximum_delta.advisor.outlook import build_outlook
 from maximum_delta.advisor.quant_brain import scan_universe
 from maximum_delta.advisor.review_engine import (
     build_overview_payload,
@@ -241,11 +248,23 @@ def get_stock_dossier(symbol: str, session=Depends(_session, scope="function")):
         if r["data"].get("candidate") == canon
     ][-6:]
 
+    thesis_data = thesis_rec["data"] if thesis_rec else (prof or {}).get("living_thesis")
+    outlook = None
+    if prof:
+        position_value = (holding_entry or {}).get("market_value")
+        outlook = build_outlook(
+            prof.get("vol_stats"),
+            (thesis_data or {}).get("base_3y_cagr", prof["base_3y_cagr"]),
+            prof.get("instrument_type") == "etf",
+            position_value=position_value,
+        )
+
     return {
         "symbol": canon,
         "profile": prof,
         "holding": holding_entry,
-        "living_thesis": thesis_rec["data"] if thesis_rec else (prof or {}).get("living_thesis"),
+        "outlook": outlook,
+        "living_thesis": thesis_data,
         "thesis_history": thesis_history,
         "prices": [
             {"date": b["event_time"][:10], "close": b["data"]["close"], "volume": b["data"]["volume"]}
@@ -376,7 +395,14 @@ def refresh_market_radar(session=Depends(_session, scope="function")):
 
 @router.post("/chat")
 def chat_with_advisor(body: ChatBody, session=Depends(_session, scope="function")):
-    return ask_personal_advisor(session, body.question)
+    try:
+        return ask_personal_advisor(session, body.question)
+    except Exception as exc:
+        session.rollback()
+        raise HTTPException(
+            503,
+            f"The advisor could not answer right now ({type(exc).__name__}). Try again in a moment.",
+        ) from exc
 
 
 @router.get("/chat/history")
@@ -401,3 +427,45 @@ def save_settings(body: SettingsPatchBody, session=Depends(_session, scope="func
         "settings": updated.model_dump(),
         "credentials": credentials_health(),
     }
+
+
+@router.post("/jobs/market-scan")
+def launch_market_scan():
+    def _work(report):
+        with Session() as s:
+            cfg = get_advisor_settings(s)
+            held = [h["symbol"] for h in portfolio(s)["holdings"]]
+            s.rollback()
+            res = run_market_scan(
+                s, cfg, held, progress_cb=report, memo_fn=make_memo_fn(cfg)
+            )
+        return {
+            "run_id": res["run_id"],
+            "scanned": res["scanned_ok"],
+            "finalists": res["finalists"],
+            "cost_inr": res["ai_cost_inr"],
+        }
+
+    return enqueue("v2_market_scan", "nifty500", _work)
+
+
+@router.get("/market-finder")
+def get_market_finder(session=Depends(_session, scope="function")):
+    run = latest_run(session)
+    if not run:
+        return {"run": None, "swaps": None}
+    cfg = get_advisor_settings(session)
+    state = portfolio(session)
+    scanned = scan_universe(session)
+    by_sym = {p["symbol"]: p for p in scanned}
+    latest_rev = latest(session, "advisor_review", "portfolio")
+    holdings = enrich_holdings_with_intelligence(session, state, by_sym, latest_rev)
+    swaps = build_swap_report(
+        holdings=holdings,
+        cash=float(state["cash"] or 0.0),
+        capital=float(state["capital"] or state["cash"] or 0.0),
+        run=run,
+        tax_summary=annual_summary(session),
+        cfg=cfg,
+    )
+    return {"run": run, "swaps": swaps}

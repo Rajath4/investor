@@ -288,6 +288,13 @@ export type OverviewPayload = {
     synced_at: string | null;
     bootstrapped: boolean;
     verified_actions: string[];
+    inactive_demat_holdings?: {
+      isin: string;
+      quantity: number;
+      average_price: number;
+      book_cost_inr: number;
+      note: string;
+    }[];
   };
   ai_budget: {
     monthly_spent_usd: number;
