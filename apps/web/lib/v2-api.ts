@@ -84,26 +84,30 @@ export function runStreamedJob(
       es.onerror = async () => {
         if (finished) return;
         es.close();
-        // Poll fallback if SSE connection drops
-        for (let i = 0; i < 60; i++) {
+        // Poll fallback if SSE connection drops (up to ~4 min for full Nifty 500 scans)
+        for (let i = 0; i < 240; i++) {
           await new Promise((r) => setTimeout(r, 1000));
-          const polled = await v2Request<any>(`api/jobs/${encodeURIComponent(job.id)}`);
-          onProgress({
-            active: polled.status === "running" || polled.status === "queued",
-            label: polled.kind || job.kind,
-            progress: polled.progress ?? 50,
-            message: polled.message || "Working...",
-            steps: polled.steps || [],
-          });
-          if (polled.status === "done") {
-            finished = true;
-            resolve(polled.result);
-            return;
-          }
-          if (polled.status === "failed") {
-            finished = true;
-            reject(new Error(polled.error || "Job failed"));
-            return;
+          try {
+            const polled = await v2Request<any>(`api/jobs/${encodeURIComponent(job.id)}`);
+            onProgress({
+              active: polled.status === "running" || polled.status === "queued",
+              label: polled.kind || job.kind,
+              progress: polled.progress ?? 50,
+              message: polled.message || "Working...",
+              steps: polled.steps || [],
+            });
+            if (polled.status === "done") {
+              finished = true;
+              resolve(polled.result);
+              return;
+            }
+            if (polled.status === "failed") {
+              finished = true;
+              reject(new Error(polled.error || "Job failed"));
+              return;
+            }
+          } catch {
+            // Transient poll blip; keep retrying until timeout
           }
         }
         reject(new Error("Background operation timed out"));

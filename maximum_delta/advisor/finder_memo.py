@@ -10,6 +10,7 @@ from .settings_store import AdvisorSettings
 class FinderMemo(BaseModel):
     headline: str
     summary: str
+    by_horizon: dict[str, str] = Field(default_factory=dict)
     cautions: list[str] = Field(default_factory=list)
 
 
@@ -32,9 +33,10 @@ def make_memo_fn(cfg: AdvisorSettings, transport=None):
         }
         system = (
             "You are an Indian equity advisor writing a short market note for a long-term, high-conviction "
-            "investor who dislikes churn. Using ONLY the supplied picks, give a one-line headline, a 3-4 sentence "
-            "plain-English summary of where the best opportunities are for 3 months, 6 months and 1 year, and up to "
-            "3 short cautions. Never promise returns. Return JSON matching: " + json.dumps(FinderMemo.model_json_schema())
+            "investor who dislikes churn. Using ONLY the supplied picks, give a one-line headline, a 2-3 sentence "
+            "plain-English summary, a `by_horizon` dict with 1 crisp sentence each for '3M', '6M', '1Y', and '3Y', "
+            f"and up to 3 short cautions. User's active calculation window: {cfg.investment_horizon}. "
+            "Never promise returns. Return JSON matching: " + json.dumps(FinderMemo.model_json_schema())
         )
         raw, meta = call_gemini_json(
             session,
@@ -54,12 +56,19 @@ def make_memo_fn(cfg: AdvisorSettings, transport=None):
                 return memo, cost_inr
             except Exception:
                 pass
-        top = picks.get("1Y") or picks.get("6M") or picks.get("3M") or []
+        top = picks.get(cfg.investment_horizon) or picks.get("1Y") or picks.get("6M") or picks.get("3M") or []
         names = ", ".join(p["trading_symbol"] for p in top[:3]) or "none"
+        by_horizon = {}
+        for hk, hlabel in (("3M", "3-month"), ("6M", "6-month"), ("1Y", "1-year"), ("3Y", "3-year")):
+            hlst = picks.get(hk) or []
+            if hlst:
+                lead = ", ".join(p["trading_symbol"] for p in hlst[:3])
+                by_horizon[hk] = f"Top {hlabel} ideas led by {lead}."
         return (
             {
                 "headline": "Top ideas ranked by expected return and risk",
-                "summary": f"Highest-ranked ideas for the longer horizon: {names}. Open any idea for its full outlook.",
+                "summary": f"Highest-ranked ideas for your {cfg.investment_horizon} window: {names}. Open any idea for its full outlook.",
+                "by_horizon": by_horizon,
                 "cautions": ["Ranges are statistical estimates, not promises."],
                 "mode": "local",
             },

@@ -18,6 +18,7 @@ from maximum_delta.advisor.market_data import refresh_universe_data
 from maximum_delta.advisor.finder_memo import make_memo_fn
 from maximum_delta.advisor.market_finder import (
     build_swap_report,
+    ensure_all_horizon_picks,
     latest_run,
     run_market_scan,
 )
@@ -31,6 +32,9 @@ from maximum_delta.advisor.review_engine import (
 )
 from maximum_delta.advisor.scheduler import notify_review_ready
 from maximum_delta.advisor.settings_store import (
+    GEMINI_MODEL_CATALOG,
+    HORIZON_SPECS,
+    THINKING_LEVELS,
     credentials_health,
     get_advisor_settings,
     update_advisor_settings,
@@ -69,6 +73,13 @@ class ReviewBody(V2Model):
     refresh_market: bool = True
     auto_sync_groww: bool = False
     trigger: str = "manual"
+    model: str | None = None
+    thinking_level: Literal["off", "low", "medium", "high"] | None = None
+
+
+class DeepDiveBody(V2Model):
+    model: str | None = None
+    thinking_level: Literal["off", "low", "medium", "high"] | None = None
 
 
 class ActionResponseBody(V2Model):
@@ -82,6 +93,7 @@ class CompareBody(V2Model):
     challenger_symbol: str = Field(min_length=1, max_length=120)
     cash_amount: float | None = Field(default=None, gt=0)
     sell_fraction: float = Field(default=1.0, gt=0.0, le=1.0)
+    horizon: Literal["3M", "6M", "1Y", "3Y"] | None = None
 
 
 class WatchlistBody(V2Model):
@@ -91,6 +103,8 @@ class WatchlistBody(V2Model):
 
 class ChatBody(V2Model):
     question: str = Field(min_length=1, max_length=4000)
+    model: str | None = None
+    thinking_level: Literal["off", "low", "medium", "high"] | None = None
 
 
 class SettingsPatchBody(V2Model):
@@ -106,7 +120,8 @@ class SettingsPatchBody(V2Model):
     max_initial_buy_weight: float | None = None
     long_term_hurdle_cagr: float | None = None
     min_deploy_expected_cagr: float | None = None
-    compounding_horizon_years: int | None = None
+    investment_horizon: Literal["3M", "6M", "1Y", "3Y"] | None = None
+    compounding_horizon_years: float | None = None
     ltcg_cliff_guard_days: int | None = None
     allow_etfs_and_cash: bool | None = None
     stcg_rate: float | None = None
@@ -116,6 +131,7 @@ class SettingsPatchBody(V2Model):
     ai_enabled: bool | None = None
     gemini_fast_model: str | None = None
     gemini_deep_model: str | None = None
+    gemini_thinking_level: Literal["off", "low", "medium", "high"] | None = None
     materiality_cache_days: int | None = None
     materiality_price_move_pct: float | None = None
     monthly_ai_budget_usd: float | None = None
@@ -172,6 +188,8 @@ def run_review_now(body: ReviewBody, session=Depends(_session, scope="function")
         refresh_market=body.refresh_market,
         auto_sync_groww=body.auto_sync_groww,
         trigger=body.trigger,
+        model_override=body.model,
+        thinking_level_override=body.thinking_level,
     )
     if body.trigger == "scheduled":
         notify_review_ready(cfg, rev)
@@ -188,6 +206,8 @@ def launch_review_job(body: ReviewBody):
                 refresh_market=body.refresh_market,
                 auto_sync_groww=body.auto_sync_groww,
                 trigger=body.trigger,
+                model_override=body.model,
+                thinking_level_override=body.thinking_level,
                 progress_cb=lambda pct, msg: report(pct, msg),
             )
             s.commit()
@@ -286,7 +306,11 @@ def get_stock_dossier(symbol: str, session=Depends(_session, scope="function")):
 
 
 @router.post("/stocks/{symbol:path}/deep-dive")
-def run_stock_deep_dive(symbol: str, session=Depends(_session, scope="function")):
+def run_stock_deep_dive(
+    symbol: str,
+    body: DeepDiveBody | None = None,
+    session=Depends(_session, scope="function"),
+):
     canon = canonical_key(symbol)
     ensure_instrument(session, canon)
     refresh_universe_data(session, [canon], fetch_fundamentals=True, news_symbols={canon})
@@ -305,6 +329,8 @@ def run_stock_deep_dive(symbol: str, session=Depends(_session, scope="function")
         is_held=is_held,
         holding_context=h_map.get(canon),
         force=True,
+        model_override=body.model if body else None,
+        thinking_level_override=body.thinking_level if body else None,
     )
     return {"symbol": canon, "living_thesis": dossier, "telemetry": meta}
 
@@ -329,6 +355,16 @@ def compare_candidates(body: CompareBody, session=Depends(_session, scope="funct
 
     state = portfolio(session)
     tax_sum = annual_summary(session)
+    eff_cfg = (
+        cfg.model_copy(
+            update={
+                "investment_horizon": body.horizon,
+                "compounding_horizon_years": HORIZON_SPECS[body.horizon]["years"],
+            }
+        )
+        if body.horizon
+        else cfg
+    )
 
     if body.incumbent_symbol.upper() == "CASH":
         amt = body.cash_amount or max(state["cash"], 50000.0)
@@ -340,7 +376,7 @@ def compare_candidates(body: CompareBody, session=Depends(_session, scope="funct
             challenger_profile=chal_prof,
             challenger_dossier=chal_dos,
             tax_summary=tax_sum,
-            cfg=cfg,
+            cfg=eff_cfg,
         )
 
     inc_canon = canonical_key(body.incumbent_symbol)
@@ -357,7 +393,7 @@ def compare_candidates(body: CompareBody, session=Depends(_session, scope="funct
         challenger_profile=chal_prof,
         challenger_dossier=chal_dos,
         tax_summary=tax_sum,
-        cfg=cfg,
+        cfg=eff_cfg,
         sell_fraction=body.sell_fraction,
     )
 
@@ -396,7 +432,12 @@ def refresh_market_radar(session=Depends(_session, scope="function")):
 @router.post("/chat")
 def chat_with_advisor(body: ChatBody, session=Depends(_session, scope="function")):
     try:
-        return ask_personal_advisor(session, body.question)
+        return ask_personal_advisor(
+            session,
+            body.question,
+            model_override=body.model,
+            thinking_level_override=body.thinking_level,
+        )
     except Exception as exc:
         session.rollback()
         raise HTTPException(
@@ -409,6 +450,14 @@ def chat_with_advisor(body: ChatBody, session=Depends(_session, scope="function"
 def get_chat_history(limit: int = 25, session=Depends(_session, scope="function")):
     turns = records(session, "advisor_chat", "turn")[-min(100, max(1, limit)) :]
     return {"turns": [t["data"] for t in turns]}
+
+
+@router.get("/models")
+def list_gemini_models():
+    return {
+        "models": GEMINI_MODEL_CATALOG,
+        "thinking_levels": THINKING_LEVELS,
+    }
 
 
 @router.get("/settings")
@@ -454,6 +503,7 @@ def get_market_finder(session=Depends(_session, scope="function")):
     run = latest_run(session)
     if not run:
         return {"run": None, "swaps": None}
+    run = ensure_all_horizon_picks(run)
     cfg = get_advisor_settings(session)
     state = portfolio(session)
     scanned = scan_universe(session)
@@ -468,4 +518,4 @@ def get_market_finder(session=Depends(_session, scope="function")):
         tax_summary=annual_summary(session),
         cfg=cfg,
     )
-    return {"run": run, "swaps": swaps}
+    return {"run": run, "swaps": swaps, "active_horizon": cfg.investment_horizon}

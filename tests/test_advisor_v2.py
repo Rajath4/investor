@@ -389,3 +389,259 @@ def test_schedule_due_detection_and_v2_api_endpoints(session, monkeypatch):
         r_set = client.get("/api/v2/settings")
         assert r_set.status_code == 200
         assert r_set.json()["settings"]["schedule_cadence"] in ("weekly", "manual", "daily", "biweekly", "monthly")
+        r_put = client.put("/api/v2/settings", json={"investment_horizon": "6M"})
+        assert r_put.status_code == 200
+        assert r_put.json()["settings"]["investment_horizon"] == "6M"
+        assert r_put.json()["settings"]["compounding_horizon_years"] == 0.5
+
+
+def test_configurable_investment_horizons_and_exit_tax(session):
+    assert AdvisorSettings(investment_horizon="3M").compounding_horizon_years == 0.25
+    assert AdvisorSettings(investment_horizon="6M").compounding_horizon_years == 0.5
+    assert AdvisorSettings(investment_horizon="1Y").compounding_horizon_years == 1.0
+    assert AdvisorSettings(investment_horizon="3Y").compounding_horizon_years == 3.0
+
+    # Incumbent lot purchased 345 days ago -> crosses 365d anniversary in ~20d (so exits at LTCG even on 3M!)
+    inc_sym = ensure_instrument(session, "NSE:HZHOLD", company_name="Hz Hold", sector="IT")
+    chal_sym = ensure_instrument(session, "NSE:HZCHAL", company_name="Hz Chal", sector="EMS")
+    now_dt = datetime.now(timezone.utc)
+    buy_dt = (now_dt - timedelta(days=345)).isoformat()
+    fund_dt = (now_dt - timedelta(days=346)).isoformat()
+
+    add_transaction(
+        session,
+        {
+            "reference": "hz-cap-1",
+            "type": "contribution",
+            "symbol": "",
+            "timestamp": fund_dt,
+            "amount": 250000.0,
+            "quantity": 0.0,
+            "price": 0.0,
+            "fee": 0.0,
+            "ratio": 1.0,
+        },
+    )
+    add_transaction(
+        session,
+        {
+            "reference": "hz-buy-1",
+            "type": "buy",
+            "symbol": inc_sym,
+            "timestamp": buy_dt,
+            "amount": 0.0,
+            "quantity": 100.0,
+            "price": 1000.0,
+            "fee": 0.0,
+            "ratio": 1.0,
+        },
+    )
+    _seed_bars(session, inc_sym, 1000.0, 0.002, days=90)
+    _seed_bars(session, chal_sym, 500.0, 0.002, days=90)
+
+    state = portfolio(session)
+    holding = next(h for h in state["holdings"] if h["symbol"] == inc_sym)
+    scanned = {p["symbol"]: p for p in scan_universe(session)}
+    tax_sum = annual_summary(session)
+
+    expected = {
+        "3M": (0.25, ["Now", "1M", "2M", "3M"], "STCG"),
+        "6M": (0.5, ["Now", "2M", "4M", "6M"], "STCG"),
+        "1Y": (1.0, ["Now", "3M", "6M", "9M", "1Y"], "LTCG"),
+        "3Y": (3.0, ["Now", "Y1", "Y2", "Y3"], "LTCG"),
+    }
+    for hkey, (years, labels, chal_tax_label) in expected.items():
+        cfg = AdvisorSettings(investment_horizon=hkey)
+        comp = compare_hold_vs_switch(
+            holding=holding,
+            incumbent_profile=scanned[inc_sym],
+            incumbent_dossier={"base_3y_cagr": 0.14, "thesis_status": "strong"},
+            challenger_profile=scanned[chal_sym],
+            challenger_dossier={"base_3y_cagr": 0.24, "thesis_status": "strong"},
+            tax_summary=tax_sum,
+            cfg=cfg,
+        )
+        assert comp["horizon_key"] == hkey
+        assert comp["horizon_years"] == years
+        assert [pt["year"] for pt in comp["wealth_curve"]] == labels
+        assert comp["challenger_exit_tax_type"] == chal_tax_label
+        assert comp["incumbent_exit_tax_type"] == "LTCG"
+        assert comp["net_advantage_inr"] == comp["net_3y_advantage_inr"]
+
+        # Cash deploy mode also tracks checkpoints and exit tax accurately
+        cash_comp = compare_hold_vs_switch(
+            holding=None,
+            cash_amount=100000.0,
+            incumbent_profile=None,
+            incumbent_dossier=None,
+            challenger_profile=scanned[chal_sym],
+            challenger_dossier={"base_3y_cagr": 0.24, "thesis_status": "strong"},
+            tax_summary=tax_sum,
+            cfg=cfg,
+        )
+        assert cash_comp["horizon_key"] == hkey
+        assert [pt["year"] for pt in cash_comp["wealth_curve"]] == labels
+        assert cash_comp["challenger_exit_tax_type"] == chal_tax_label
+
+
+def test_overview_instantly_recomputes_review_for_selected_horizon(session):
+    # Seed a single broken holding with no qualifying challenger -> triggers SELL ticket
+    bad_sym = ensure_instrument(session, "NSE:BROKENCO", company_name="Broken Co", sector="Industrials")
+    now_dt = datetime.now(timezone.utc)
+    add_transaction(
+        session,
+        {
+            "reference": "ov-cap-1",
+            "type": "contribution",
+            "symbol": "",
+            "timestamp": (now_dt - timedelta(days=100)).isoformat(),
+            "amount": 200000.0,
+            "quantity": 0.0,
+            "price": 0.0,
+            "fee": 0.0,
+            "ratio": 1.0,
+        },
+    )
+    add_transaction(
+        session,
+        {
+            "reference": "ov-buy-1",
+            "type": "buy",
+            "symbol": bad_sym,
+            "timestamp": (now_dt - timedelta(days=90)).isoformat(),
+            "amount": 0.0,
+            "quantity": 100.0,
+            "price": 1500.0,
+            "fee": 0.0,
+            "ratio": 1.0,
+        },
+    )
+    _seed_bars(session, bad_sym, 1600.0, -0.004, days=90)
+    ts = stamp()
+    append(
+        session,
+        "fundamental",
+        bad_sym,
+        {
+            "period_end": "2026-09-30",
+            "frequency": "quarterly",
+            "cash_conversion": 0.2,
+            "debt_equity": 2.5,
+            "eps_growth": -0.35,
+        },
+        source="Test",
+        event_time=ts,
+        published_time=ts,
+        effective_time=ts,
+    )
+
+    # Save initial review under 3Y
+    update_advisor_settings(session, {"investment_horizon": "3Y"})
+    rev = run_full_advisor_review(session, refresh_market=False, trigger="test")
+    assert rev["data"]["horizon_key"] == "3Y"
+
+    # Switch settings across 3M -> 6M -> 1Y -> 3Y and verify instant recomputation in overview
+    edges = {}
+    for hkey, htitle in [("3M", "3-Month"), ("6M", "6-Month"), ("1Y", "1-Year"), ("3Y", "3-Year")]:
+        update_advisor_settings(session, {"investment_horizon": hkey})
+        ov = build_overview_payload(session)
+        assert ov["active_review"]["horizon_key"] == hkey
+        assert ov["active_review"]["horizon_title"] == htitle
+        sell_acts = [a for a in ov["active_review"]["actions"] if a["symbol"] == bad_sym]
+        assert sell_acts
+        act = sell_acts[0]
+        assert act["horizon_key"] == hkey
+        assert act["horizon_title"] == htitle
+        edges[hkey] = act["net_advantage_inr"]
+
+    assert 0 < edges["3M"] < edges["6M"] < edges["1Y"] < edges["3Y"]
+
+
+def test_gemini_model_catalog_thinking_config_and_retry(session, monkeypatch):
+    from maximum_delta.advisor.chat_agent import ask_personal_advisor
+    from maximum_delta.advisor.committee import call_gemini_json
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-thinking")
+    cfg = AdvisorSettings(ai_enabled=True, gemini_fast_model="gemini-3.1-flash-lite", gemini_thinking_level="off")
+
+    # 1. API endpoints: GET /api/v2/models & PUT gemini_thinking_level
+    monkeypatch.setattr("apps.api.routers.advisor.Session", lambda: session)
+    with TestClient(app) as client:
+        r_models = client.get("/api/v2/models")
+        assert r_models.status_code == 200
+        models = r_models.json()["models"]
+        tiers = {m["tier"] for m in models}
+        assert tiers == {"low_cost", "balanced", "deep_thinking"}
+        ids = {m["id"] for m in models}
+        assert {"gemini-3.1-flash-lite", "gemini-2.5-pro", "gemini-3.1-pro-preview", "gemini-4-neon", "gemini-4-carbon"} <= ids
+
+        r_put = client.put("/api/v2/settings", json={"gemini_thinking_level": "high"})
+        assert r_put.status_code == 200
+        assert r_put.json()["settings"]["gemini_thinking_level"] == "high"
+
+    # 2. Gemini 2.5 Pro uses thinkingBudget; retry same model without thinkingConfig on HTTP 400
+    seen_bodies = []
+
+    def _retry_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        seen_bodies.append((str(request.url), body))
+        if len(seen_bodies) == 1:
+            return httpx.Response(400, json={"error": {"message": "thinkingConfig unsupported"}})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": json.dumps({"ok": True})}]}}],
+                "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 20},
+            },
+        )
+
+    parsed, meta = call_gemini_json(
+        session,
+        preferred_model="gemini-2.5-pro",
+        task_label="TestThinking",
+        target_key="portfolio",
+        system_prompt="Return json",
+        user_payload={"q": "hi"},
+        cfg=cfg,
+        thinking_level="high",
+        transport=httpx.MockTransport(_retry_handler),
+    )
+    assert parsed == {"ok": True}
+    assert len(seen_bodies) == 2
+    assert "gemini-2.5-pro" in seen_bodies[0][0]
+    assert seen_bodies[0][1]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 12288}
+    assert "gemini-2.5-pro" in seen_bodies[1][0]
+    assert "thinkingConfig" not in seen_bodies[1][1]["generationConfig"]
+    assert meta["model"] == "gemini-2.5-pro"
+    assert meta["thinking_level"] == "off"
+
+    # 3. Ask Advisor honors model_override & thinking_level_override
+    chat_bodies = []
+
+    def _chat_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        chat_bodies.append((str(request.url), body))
+        reply = {
+            "answer_markdown": "Hold your compounder.",
+            "key_takeaways": ["Tax drag outweighs tiny edge."],
+            "follow_up_questions": [],
+        }
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": json.dumps(reply)}]}}],
+                "usageMetadata": {"promptTokenCount": 300, "candidatesTokenCount": 60},
+            },
+        )
+
+    chat_res = ask_personal_advisor(
+        session,
+        "Quick portfolio check",
+        model_override="gemini-4-neon",
+        thinking_level_override="medium",
+        transport=httpx.MockTransport(_chat_handler),
+    )
+    assert "gemini-4-neon" in chat_bodies[0][0]
+    assert chat_bodies[0][1]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MEDIUM"}
+    assert chat_res["model_used"] == "gemini-4-neon"
+    assert chat_res["thinking_level"] == "medium"

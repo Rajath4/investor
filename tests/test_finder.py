@@ -97,7 +97,7 @@ def test_market_scan_produces_picks_and_swap_report(session):
         fetch_fund=_fake_fund,
     )
     assert run["scanned_ok"] >= 25
-    for h in ("3M", "6M", "1Y"):
+    for h in ("3M", "6M", "1Y", "3Y"):
         picks = run["picks"][h]
         assert picks, h
         assert len(picks) <= 8
@@ -136,3 +136,43 @@ def test_market_scan_produces_picks_and_swap_report(session):
     )
     assert fine["3M"]["rows"][0]["verdict"] in ("KEEP", "SWAP", "WAIT_THEN_SWAP")
     assert fine["3M"]["cash"] is None
+
+    # Strategy metadata & STCG (3M/6M) vs LTCG (1Y/3Y) exit tax labels on every horizon
+    assert broken["3M"]["strategy"]["exit_tax"] == "STCG"
+    assert broken["6M"]["strategy"]["exit_tax"] == "STCG"
+    assert broken["1Y"]["strategy"]["exit_tax"] == "LTCG"
+    assert broken["3Y"]["strategy"]["exit_tax"] == "LTCG"
+    assert broken["3M"]["exit_tax_type"] == "STCG"
+    assert broken["3Y"]["exit_tax_type"] == "LTCG"
+    assert broken["3M"]["strategy"]["name"] != broken["3Y"]["strategy"]["name"]
+
+    # Older saved scan lacking "3Y" picks gets valid 3Y picks synthesized cleanly
+    from maximum_delta.advisor.market_finder import ensure_all_horizon_picks
+
+    legacy_run = {
+        **run,
+        "picks": {k: v for k, v in run["picks"].items() if k in ("3M", "6M", "1Y")},
+    }
+    assert "3Y" not in legacy_run["picks"]
+    upgraded = ensure_all_horizon_picks(legacy_run)
+    assert upgraded["picks"]["3Y"]
+    assert all(p["horizon"] == "3Y" for p in upgraded["picks"]["3Y"])
+
+    # Market pulse, risk/valuation pick metrics, swap ticket sizing & alternatives
+    pulse = run["market_pulse"]
+    assert pulse["regime"] in ("Bullish", "Mixed", "Weak")
+    assert 0.0 <= pulse["breadth_above_ma200_pct"] <= 1.0
+    assert isinstance(pulse["leading_sectors"], list)
+
+    sample_pick = run["picks"]["1Y"][0]
+    assert "max_drawdown" in sample_pick
+    assert "pe" in sample_pick
+
+    best_opt = row["best"]
+    assert best_opt["buy_qty"] > 0
+    assert best_opt["buy_notional_inr"] > 0
+    assert best_opt["keep_terminal_inr"] > 0
+    assert best_opt["swap_terminal_inr"] > 0
+    assert isinstance(row["alternatives"], list)
+    assert len(row["alternatives"]) >= 1
+    assert all(best_opt["net_edge_inr"] >= a["net_edge_inr"] for a in row["alternatives"])

@@ -32,13 +32,43 @@ from .market_data import (
 from .outlook import build_outlook, compute_vol_stats, outlook_row, probability_beats
 from .quant_brain import build_profile
 from .settings_store import AdvisorSettings
-from .switch_engine import inspect_lot_ltcg_cliff
+from .switch_engine import (
+    _exit_tax_rate_for_incumbent,
+    _exit_tax_rate_for_new,
+    inspect_lot_ltcg_cliff,
+)
 from .universe_seed import DEFAULT_UNIVERSE
 
 logger = logging.getLogger("maximum_delta.advisor.market_finder")
 
 NIFTY500_URL = "https://archives.nseindia.com/content/indices/ind_nifty500list.csv"
-HORIZON_KEYS = ("3M", "6M", "1Y")
+HORIZON_KEYS = ("3M", "6M", "1Y", "3Y")
+HORIZON_STRATEGY: dict[str, dict] = {
+    "3M": {
+        "name": "Short-Term Momentum & Trend",
+        "summary": "Focuses on 3-month trend strength, risk-adjusted momentum, and near-high breakouts. New positions held 3 months are taxed at STCG.",
+        "exit_tax": "STCG",
+        "weights": {"pre": 0.35, "sharpe": 0.30, "base": 0.25, "quant": 0.10},
+    },
+    "6M": {
+        "name": "Swing Momentum & Earnings Acceleration",
+        "summary": "Balances 6-month trend momentum with earnings growth and forensic hygiene. New positions held 6 months are taxed at STCG.",
+        "exit_tax": "STCG",
+        "weights": {"base": 0.30, "sharpe": 0.25, "pre": 0.25, "quant": 0.20},
+    },
+    "1Y": {
+        "name": "1-Year GARP (Growth & Valuation)",
+        "summary": "Targets strong 1-year earnings growth, reasonable valuation, and steady trend for 12+ month LTCG efficiency.",
+        "exit_tax": "LTCG",
+        "weights": {"base": 0.35, "quant": 0.25, "sharpe": 0.25, "pre": 0.15},
+    },
+    "3Y": {
+        "name": "3-Year High-ROCE Compounders",
+        "summary": "Prioritizes durable ROCE, Reverse-DCF mispricing, and clean cash flows for multi-year LTCG compounding.",
+        "exit_tax": "LTCG",
+        "weights": {"quant": 0.40, "base": 0.35, "sharpe": 0.15, "pre": 0.10},
+    },
+}
 PICKS_PER_HORIZON = 8
 MAX_PER_SECTOR = 3
 SHORTLIST_PER_HORIZON = 22
@@ -164,6 +194,7 @@ def _pre_scores(snaps: dict[str, dict]) -> dict[str, dict[str, float]]:
     sharpe120 = _pr({k: g(k, "return_120d") / max(0.12, _num(snaps[k]["feats"].get("volatility"), 0.3)) for k in keys})
     near_high = _pr({k: g(k, "distance_high") for k in keys})
     calm = _pr({k: -_num(snaps[k]["feats"].get("volatility"), 0.3) for k in keys})
+    cagr3 = _pr({k: g(k, "cagr_3y_price") for k in keys})
 
     out: dict[str, dict[str, float]] = {}
     for k in keys:
@@ -177,24 +208,56 @@ def _pre_scores(snaps: dict[str, dict]) -> dict[str, dict[str, float]]:
         s1 = 0.40 * r252[k] + 0.30 * r120[k] + 0.30 * calm[k]
         if not f.get("above_ma200"):
             s1 *= 0.8
-        out[k] = {"3M": s3, "6M": s6, "1Y": s1}
+        s3y = 0.45 * cagr3[k] + 0.30 * r252[k] + 0.25 * calm[k]
+        if not f.get("above_ma200"):
+            s3y *= 0.85
+        out[k] = {"3M": s3, "6M": s6, "1Y": s1, "3Y": s3y}
     return out
 
 
-def _why_now(prof: dict, vals: dict) -> str:
+def _why_now(prof: dict, vals: dict, hkey: str = "1Y") -> str:
     bits = []
-    r60 = vals.get("return_60d")
-    if r60 is not None:
-        trend = "above" if vals.get("above_ma60") else "below"
-        bits.append(f"{r60*100:+.0f}% in ~3 months, {trend} its 60-day trend")
-    if vals.get("roce") is not None and vals["roce"] > 0:
-        bits.append(f"ROCE {vals['roce']*100:.0f}%")
-    g = vals.get("eps_growth") if vals.get("eps_growth") is not None else vals.get("revenue_growth")
-    if g is not None:
-        bits.append(f"growth {g*100:+.0f}% YoY")
-    label = (prof.get("reverse_dcf") or {}).get("label")
-    if label and label not in ("Valuation Data Pending", "Index / Commodity ETF"):
-        bits.append(label.lower())
+    if hkey == "3M":
+        r60 = vals.get("return_60d")
+        if r60 is not None:
+            trend = "above" if vals.get("above_ma60") else "below"
+            bits.append(f"{r60*100:+.0f}% in 3M, {trend} 60-day trend")
+        dh = vals.get("distance_high")
+        if dh is not None:
+            bits.append(f"{abs(dh)*100:.0f}% from 52W high" if dh < -0.01 else "at 52W high")
+    elif hkey == "6M":
+        r120 = vals.get("return_120d")
+        if r120 is not None:
+            bits.append(f"{r120*100:+.0f}% in 6M")
+        g = vals.get("eps_growth") if vals.get("eps_growth") is not None else vals.get("revenue_growth")
+        if g is not None:
+            bits.append(f"growth {g*100:+.0f}% YoY")
+        if vals.get("roce") is not None and vals["roce"] > 0:
+            bits.append(f"ROCE {vals['roce']*100:.0f}%")
+    elif hkey == "3Y":
+        c3 = vals.get("cagr_3y_price")
+        if c3 is not None:
+            bits.append(f"{c3*100:+.0f}%/yr 3Y trend")
+        if vals.get("roce") is not None and vals["roce"] > 0:
+            bits.append(f"ROCE {vals['roce']*100:.0f}%")
+        g = vals.get("eps_growth") if vals.get("eps_growth") is not None else vals.get("revenue_growth")
+        if g is not None:
+            bits.append(f"growth {g*100:+.0f}% YoY")
+        label = (prof.get("reverse_dcf") or {}).get("label")
+        if label and label not in ("Valuation Data Pending", "Index / Commodity ETF"):
+            bits.append(label.lower())
+    else:
+        r252 = vals.get("return_252d")
+        if r252 is not None:
+            bits.append(f"{r252*100:+.0f}% in 1Y")
+        g = vals.get("eps_growth") if vals.get("eps_growth") is not None else vals.get("revenue_growth")
+        if g is not None:
+            bits.append(f"growth {g*100:+.0f}% YoY")
+        if vals.get("roce") is not None and vals["roce"] > 0:
+            bits.append(f"ROCE {vals['roce']*100:.0f}%")
+        label = (prof.get("reverse_dcf") or {}).get("label")
+        if label and label not in ("Valuation Data Pending", "Index / Commodity ETF"):
+            bits.append(label.lower())
     if not bits:
         bits = prof.get("reasons", [])[:2]
     return "; ".join(bits).capitalize() + "."
@@ -213,7 +276,7 @@ def _pick_payload(sym: str, snap: dict, prof: dict, vals: dict, outlook: dict, f
         "price": round(vals["price"], 2),
         "primary_lens": prof["primary_lens"],
         "lenses": prof["lenses"],
-        "why_now": _why_now(prof, vals),
+        "why_now": _why_now(prof, vals, hkey),
         "score": round(score, 1),
         "horizon": hkey,
         "horizon_bear": row["bear"],
@@ -233,6 +296,46 @@ def _pick_payload(sym: str, snap: dict, prof: dict, vals: dict, outlook: dict, f
         "return_60d": vals.get("return_60d"),
         "roce": vals.get("roce"),
         "growth_yoy": vals.get("eps_growth") if vals.get("eps_growth") is not None else vals.get("revenue_growth"),
+        "pe": prof["reverse_dcf"].get("pe"),
+        "max_drawdown": vals.get("max_drawdown"),
+        "from_52w_high": vals.get("distance_high"),
+        "cagr_3y_price": vals.get("cagr_3y_price"),
+    }
+
+
+def _compute_market_pulse(snaps: dict[str, dict]) -> dict:
+    equities = [sn for sn in snaps.values() if sn["item"]["instrument_type"] != "etf"]
+    if not equities:
+        equities = list(snaps.values())
+    above_200 = sum(1 for sn in equities if sn["feats"].get("above_ma200"))
+    breadth = (above_200 / len(equities)) if equities else 0.0
+    if breadth >= 0.60:
+        regime = "Bullish"
+    elif breadth >= 0.40:
+        regime = "Mixed"
+    else:
+        regime = "Weak"
+    r60_all = [_num(sn["feats"].get("return_60d")) for sn in equities if isinstance(sn["feats"].get("return_60d"), (int, float))]
+    med_3m = float(np.median(r60_all)) if r60_all else 0.0
+
+    by_sector: dict[str, list[float]] = {}
+    for sn in equities:
+        r = sn["feats"].get("return_60d")
+        sec = sn["item"].get("sector") or "Diversified"
+        if isinstance(r, (int, float)) and math.isfinite(r):
+            by_sector.setdefault(sec, []).append(float(r))
+    sector_stats = [
+        {"sector": sec, "median_3m_return": round(float(np.median(vals)), 4), "count": len(vals)}
+        for sec, vals in by_sector.items()
+        if len(vals) >= 3
+    ]
+    sector_stats.sort(key=lambda x: x["median_3m_return"], reverse=True)
+    return {
+        "breadth_above_ma200_pct": round(breadth, 4),
+        "regime": regime,
+        "median_3m_return": round(med_3m, 4),
+        "leading_sectors": sector_stats[:3],
+        "lagging_sectors": sector_stats[-3:][::-1] if len(sector_stats) >= 3 else [],
     }
 
 
@@ -335,9 +438,15 @@ def run_market_scan(
         sharpe_rank = _pr({s: r["base"] / max(1e-6, r["log_sd"]) for s, r in eligible.items()})
         quant_rank = _pr({s: cands[s]["prof"]["quant_score"] for s in eligible})
         pre_rank = _pr({s: pre[s][hkey] for s in eligible})
+        w = HORIZON_STRATEGY[hkey]["weights"]
         scored = []
         for s in eligible:
-            score = 100 * (0.35 * base_rank[s] + 0.25 * sharpe_rank[s] + 0.20 * quant_rank[s] + 0.20 * pre_rank[s])
+            score = 100 * (
+                w["base"] * base_rank[s]
+                + w["sharpe"] * sharpe_rank[s]
+                + w["quant"] * quant_rank[s]
+                + w["pre"] * pre_rank[s]
+            )
             if not cands[s]["fund_ok"]:
                 score *= 0.85
             if cands[s]["prof"]["reverse_dcf"]["label"] == "Priced for Perfection":
@@ -364,6 +473,7 @@ def run_market_scan(
         "universe_size": total,
         "scanned_ok": len(snaps),
         "finalists": len(shortlist),
+        "market_pulse": _compute_market_pulse(snaps),
         "picks": picks,
         "memo": None,
         "ai_cost_inr": 0.0,
@@ -382,9 +492,68 @@ def run_market_scan(
     return result
 
 
+def ensure_all_horizon_picks(run: dict) -> dict:
+    """Synthesize missing horizon picks (e.g. `3Y` on older scans) from the scan's existing pool."""
+    picks = dict((run or {}).get("picks") or {})
+    if picks.get("3Y"):
+        return run
+    pool_by_sym: dict[str, dict] = {}
+    for k in ("1Y", "6M", "3M"):
+        for item in picks.get(k) or []:
+            pool_by_sym.setdefault(item["symbol"], item)
+    if not pool_by_sym:
+        return run
+    eligible = {}
+    for sym, item in pool_by_sym.items():
+        row = outlook_row(item.get("outlook") or {}, "3Y")
+        if not row or (item.get("forensic") or {}).get("ruin_risk") == "high" or row["base"] <= 0:
+            continue
+        eligible[sym] = row
+    if not eligible:
+        return run
+    base_rank = _pr({s: r["base"] for s, r in eligible.items()})
+    sharpe_rank = _pr({s: r["base"] / max(1e-6, r.get("log_sd", 0.35)) for s, r in eligible.items()})
+    quant_rank = _pr({s: _num(pool_by_sym[s].get("quant_score")) for s in eligible})
+    pre_rank = _pr({s: _num(pool_by_sym[s].get("score")) for s in eligible})
+    w = HORIZON_STRATEGY["3Y"]["weights"]
+    scored = []
+    for s in eligible:
+        sc = 100 * (
+            w["base"] * base_rank[s]
+            + w["sharpe"] * sharpe_rank[s]
+            + w["quant"] * quant_rank[s]
+            + w["pre"] * pre_rank[s]
+        )
+        scored.append((sc, s))
+    scored.sort(reverse=True)
+    chosen, per_sector = [], {}
+    for sc, s in scored:
+        item = pool_by_sym[s]
+        sector = item.get("sector") or "Diversified"
+        if per_sector.get(sector, 0) >= MAX_PER_SECTOR and item.get("instrument_type") != "etf":
+            continue
+        per_sector[sector] = per_sector.get(sector, 0) + 1
+        row = eligible[s]
+        chosen.append(
+            {
+                **item,
+                "score": round(sc, 1),
+                "horizon": "3Y",
+                "horizon_bear": row["bear"],
+                "horizon_base": row["base"],
+                "horizon_bull": row["bull"],
+                "prob_gain": row["prob_gain"],
+            }
+        )
+        if len(chosen) >= PICKS_PER_HORIZON:
+            break
+    picks["3Y"] = chosen
+    return {**run, "picks": picks}
+
+
 def latest_run(session) -> dict | None:
     rec = latest(session, "market_finder_run", "latest")
-    return {**rec["data"], "record_id": rec["id"]} if rec else None
+    return ensure_all_horizon_picks({**rec["data"], "record_id": rec["id"]}) if rec else None
 
 
 # --------------------------------------------------------------------------- swap report
@@ -404,6 +573,7 @@ def build_swap_report(
     cfg: AdvisorSettings,
 ) -> dict:
     """For each holding and horizon: is there a better stock worth the tax and charges to swap into?"""
+    run = ensure_all_horizon_picks(run)
     now_dt = datetime.now(timezone.utc)
     realized_fy = (tax_summary or {}).get("realized") or {}
     exemption_rem = float(realized_fy.get("exemption_remaining_after", cfg.ltcg_exemption_inr))
@@ -411,12 +581,28 @@ def build_swap_report(
     report: dict = {}
 
     for hkey in HORIZON_KEYS:
-        days = {"3M": 63, "6M": 126, "1Y": 252}[hkey]
+        days = {"3M": 63, "6M": 126, "1Y": 252, "3Y": 756}[hkey]
+        cal_days = {"3M": 91, "6M": 182, "1Y": 365, "3Y": 1095}[hkey]
         years = days / 252.0
         needed_edge = cfg.long_term_hurdle_cagr * years
-        candidates = [
-            p for p in (run.get("picks", {}).get(hkey) or []) if p["symbol"] not in held
-        ]
+        strat = HORIZON_STRATEGY[hkey]
+        _, default_cand_tax_label = _exit_tax_rate_for_new(True, cal_days / 365.0, cfg)
+        picks_for_h = (run.get("picks") or {}).get(hkey)
+        if picks_for_h is None:
+            report[hkey] = {
+                "rows": [],
+                "cash": None,
+                "swaps_recommended": 0,
+                "total_net_edge_inr": 0.0,
+                "strategy": {
+                    "name": strat["name"],
+                    "summary": strat["summary"],
+                    "exit_tax": strat["exit_tax"],
+                },
+                "exit_tax_type": default_cand_tax_label,
+            }
+            continue
+        candidates = [p for p in picks_for_h if p["symbol"] not in held]
         rows = []
         total_net_edge = 0.0
         for h in holdings:
@@ -424,6 +610,15 @@ def build_swap_report(
             value = float(h["market_value"])
             if not hold_row or value <= 0:
                 continue
+            cost_basis = float(h.get("cost_basis") or value)
+            inc_eq_qual = bool(h.get("equity_tax_qualified", True))
+            tau_hold, _ = _exit_tax_rate_for_incumbent(
+                h.get("lots", []), h["quantity"], inc_eq_qual, cal_days, cfg, now_dt
+            )
+            keep_gross = value * (1.0 + hold_row["base"])
+            keep_gain = max(0.0, keep_gross - cost_basis)
+            keep_net = keep_gross - tau_hold * keep_gain
+
             broken = h["thesis_status"] == "broken" or (h.get("forensic") or {}).get("ruin_risk") == "high"
             tax = simulate_sale_tax(
                 h.get("lots", []),
@@ -437,7 +632,7 @@ def build_swap_report(
             sell_ch = trade_charges("sell", value, quantity=h["quantity"])["total"]
             cliff = inspect_lot_ltcg_cliff(h.get("lots", []), h["quantity"], h["current_price"], cfg, as_of=now_dt)
 
-            best = None
+            options = []
             for c in candidates:
                 c_row = outlook_row(c["outlook"], hkey)
                 if not c_row:
@@ -445,19 +640,64 @@ def build_swap_report(
                 proceeds = max(0.0, value - tax - sell_ch)
                 buy_ch = trade_charges("buy", proceeds, adv=c.get("avg_traded_value") or None)["total"]
                 friction = tax + sell_ch + buy_ch
-                net_edge = (value - friction) * (1.0 + c_row["base"]) - value * (1.0 + hold_row["base"])
-                option = {
-                    "candidate": c,
-                    "edge_pct": round(c_row["base"] - hold_row["base"], 4),
-                    "net_edge_inr": round(net_edge, 0),
-                    "friction_inr": round(friction, 0),
-                    "tax_inr": round(tax, 0),
-                    "charges_inr": round(sell_ch + buy_ch, 0),
-                    "prob_beat": round(probability_beats(c_row, hold_row), 3),
-                    "cand_row": c_row,
+                deployable = max(0.0, value - friction)
+                c_price = float(c.get("price") or 0.0)
+                buy_qty = math.floor(deployable / c_price) if c_price > 0 else 0
+                buy_notional = round(buy_qty * c_price, 0)
+                tau_cand, cand_tax_label = _exit_tax_rate_for_new(
+                    bool(c.get("equity_tax_qualified", True)), cal_days / 365.0, cfg
+                )
+                swap_gross = deployable * (1.0 + c_row["base"])
+                swap_gain = max(0.0, swap_gross - deployable)
+                swap_net = swap_gross - tau_cand * swap_gain
+                net_edge = swap_net - keep_net
+                options.append(
+                    {
+                        "candidate": c,
+                        "edge_pct": round(c_row["base"] - hold_row["base"], 4),
+                        "net_edge_inr": round(net_edge, 0),
+                        "friction_inr": round(friction, 0),
+                        "tax_inr": round(tax, 0),
+                        "charges_inr": round(sell_ch + buy_ch, 0),
+                        "prob_beat": round(probability_beats(c_row, hold_row), 3),
+                        "exit_tax_type": cand_tax_label,
+                        "buy_qty": buy_qty,
+                        "buy_notional_inr": buy_notional,
+                        "keep_terminal_inr": round(keep_net, 0),
+                        "swap_terminal_inr": round(swap_net, 0),
+                        "cand_row": c_row,
+                    }
+                )
+            options.sort(key=lambda o: o["net_edge_inr"], reverse=True)
+            best = options[0] if options else None
+            alternatives = options[1:3]
+
+            def _fmt_opt(opt: dict) -> dict:
+                c = opt["candidate"]
+                cr = opt["cand_row"]
+                return {
+                    "symbol": c["symbol"],
+                    "trading_symbol": c["trading_symbol"],
+                    "company_name": c["company_name"],
+                    "sector": c.get("sector", ""),
+                    "instrument_type": c.get("instrument_type", "equity"),
+                    "price": c["price"],
+                    "base": cr["base"],
+                    "bear": cr["bear"],
+                    "bull": cr["bull"],
+                    "why_now": c["why_now"],
+                    "edge_pct": opt["edge_pct"],
+                    "net_edge_inr": opt["net_edge_inr"],
+                    "tax_inr": opt["tax_inr"],
+                    "charges_inr": opt["charges_inr"],
+                    "friction_inr": opt["friction_inr"],
+                    "prob_beat": opt["prob_beat"],
+                    "exit_tax_type": opt["exit_tax_type"],
+                    "buy_qty": opt["buy_qty"],
+                    "buy_notional_inr": opt["buy_notional_inr"],
+                    "keep_terminal_inr": opt["keep_terminal_inr"],
+                    "swap_terminal_inr": opt["swap_terminal_inr"],
                 }
-                if best is None or option["net_edge_inr"] > best["net_edge_inr"]:
-                    best = option
 
             verdict, reason = "KEEP", "No better idea clears the tax and charges."
             if best is None:
@@ -508,26 +748,8 @@ def build_swap_report(
                         "bear": hold_row["bear"],
                         "bull": hold_row["bull"],
                     },
-                    "best": (
-                        {
-                            "symbol": best["candidate"]["symbol"],
-                            "trading_symbol": best["candidate"]["trading_symbol"],
-                            "company_name": best["candidate"]["company_name"],
-                            "price": best["candidate"]["price"],
-                            "base": best["cand_row"]["base"],
-                            "bear": best["cand_row"]["bear"],
-                            "bull": best["cand_row"]["bull"],
-                            "why_now": best["candidate"]["why_now"],
-                            "edge_pct": best["edge_pct"],
-                            "net_edge_inr": best["net_edge_inr"],
-                            "tax_inr": best["tax_inr"],
-                            "charges_inr": best["charges_inr"],
-                            "friction_inr": best["friction_inr"],
-                            "prob_beat": best["prob_beat"],
-                        }
-                        if best
-                        else None
-                    ),
+                    "best": _fmt_opt(best) if best else None,
+                    "alternatives": [_fmt_opt(a) for a in alternatives],
                     "verdict": verdict,
                     "reason": reason,
                     "wait_days": cliff["days_to_ltcg"] if verdict == "WAIT_THEN_SWAP" else None,
@@ -554,5 +776,11 @@ def build_swap_report(
             "cash": cash_row,
             "swaps_recommended": sum(1 for r in rows if r["verdict"] in ("SWAP", "WAIT_THEN_SWAP")),
             "total_net_edge_inr": round(total_net_edge, 0),
+            "strategy": {
+                "name": strat["name"],
+                "summary": strat["summary"],
+                "exit_tax": strat["exit_tax"],
+            },
+            "exit_tax_type": default_cand_tax_label,
         }
     return report

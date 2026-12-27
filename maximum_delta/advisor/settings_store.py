@@ -8,11 +8,90 @@ import json
 import os
 from pathlib import Path
 from dotenv import dotenv_values
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ..config import settings
 from ..models import AppMetaRow
 
 SETTINGS_KEY = "advisor_v2_settings"
+
+THINKING_LEVELS: list[dict] = [
+    {"id": "off", "label": "Off (Fastest & Cheapest)"},
+    {"id": "low", "label": "Low Thinking"},
+    {"id": "medium", "label": "Medium Thinking"},
+    {"id": "high", "label": "High Thinking (Deepest Reasoning)"},
+]
+
+GEMINI_MODEL_CATALOG: list[dict] = [
+    # Fast & Low-Cost
+    {"id": "gemini-3.1-flash-lite", "label": "Gemini 3.1 Flash Lite (Default)", "tier": "low_cost", "tier_label": "Fast & Low-Cost", "supports_thinking": True, "cost_hint": "Very low"},
+    {"id": "gemini-flash-lite-latest", "label": "Gemini Flash-Lite Latest", "tier": "low_cost", "tier_label": "Fast & Low-Cost", "supports_thinking": True, "cost_hint": "Very low"},
+    {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash Lite", "tier": "low_cost", "tier_label": "Fast & Low-Cost", "supports_thinking": True, "cost_hint": "Very low"},
+    {"id": "gemini-2.5-flash-lite", "label": "Gemini 2.5 Flash-Lite", "tier": "low_cost", "tier_label": "Fast & Low-Cost", "supports_thinking": True, "cost_hint": "Very low"},
+    # Balanced Flash
+    {"id": "gemini-flash-latest", "label": "Gemini Flash Latest", "tier": "balanced", "tier_label": "Balanced Flash", "supports_thinking": True, "cost_hint": "Low"},
+    {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash", "tier": "balanced", "tier_label": "Balanced Flash", "supports_thinking": True, "cost_hint": "Low"},
+    {"id": "gemini-3-flash-preview", "label": "Gemini 3 Flash Preview", "tier": "balanced", "tier_label": "Balanced Flash", "supports_thinking": True, "cost_hint": "Low"},
+    {"id": "gemini-3.5-flash", "label": "Gemini 3.5 Flash", "tier": "balanced", "tier_label": "Balanced Flash", "supports_thinking": True, "cost_hint": "Low"},
+    {"id": "gemini-3.6-flash", "label": "Gemini 3.6 Flash", "tier": "balanced", "tier_label": "Balanced Flash", "supports_thinking": True, "cost_hint": "Low"},
+    {"id": "gemini-3.7-flash", "label": "Gemini 3.7 Flash", "tier": "balanced", "tier_label": "Balanced Flash", "supports_thinking": True, "cost_hint": "Low"},
+    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "tier": "balanced", "tier_label": "Balanced Flash", "supports_thinking": True, "cost_hint": "Low"},
+    # High-End Pro & Deep Thinking
+    {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro", "tier": "deep_thinking", "tier_label": "High-End Pro & Deep Thinking", "supports_thinking": True, "cost_hint": "High"},
+    {"id": "gemini-3.1-pro-preview", "label": "Gemini 3.1 Pro Preview", "tier": "deep_thinking", "tier_label": "High-End Pro & Deep Thinking", "supports_thinking": True, "cost_hint": "High"},
+    {"id": "gemini-pro-latest", "label": "Gemini Pro Latest", "tier": "deep_thinking", "tier_label": "High-End Pro & Deep Thinking", "supports_thinking": True, "cost_hint": "High"},
+    {"id": "gemini-4-helium", "label": "Gemini 4 Helium", "tier": "deep_thinking", "tier_label": "High-End Pro & Deep Thinking", "supports_thinking": True, "cost_hint": "Premium"},
+    {"id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "tier": "deep_thinking", "tier_label": "High-End Pro & Deep Thinking", "supports_thinking": True, "cost_hint": "Premium"},
+    {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "tier": "deep_thinking", "tier_label": "High-End Pro & Deep Thinking", "supports_thinking": True, "cost_hint": "Premium"},
+    {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "tier": "deep_thinking", "tier_label": "High-End Pro & Deep Thinking", "supports_thinking": True, "cost_hint": "Premium"},
+    {"id": "gemini-4-argon", "label": "Gemini 4 Argon", "tier": "deep_thinking", "tier_label": "High-End Pro & Deep Thinking", "supports_thinking": True, "cost_hint": "Premium"},
+    {"id": "deep-research-preview-04-2026", "label": "Deep Research Preview (Apr 2026)", "tier": "deep_thinking", "tier_label": "High-End Pro & Deep Thinking", "supports_thinking": True, "cost_hint": "Premium"},
+    {"id": "deep-research-max-preview-04-2026", "label": "Deep Research Max Preview (Apr 2026)", "tier": "deep_thinking", "tier_label": "High-End Pro & Deep Thinking", "supports_thinking": True, "cost_hint": "Premium"},
+]
+
+HORIZON_SPECS: dict[str, dict] = {
+    "3M": {
+        "key": "3M",
+        "years": 0.25,
+        "trading_days": 63,
+        "calendar_days": 91,
+        "label": "3 months",
+        "title": "3-Month",
+    },
+    "6M": {
+        "key": "6M",
+        "years": 0.5,
+        "trading_days": 126,
+        "calendar_days": 182,
+        "label": "6 months",
+        "title": "6-Month",
+    },
+    "1Y": {
+        "key": "1Y",
+        "years": 1.0,
+        "trading_days": 252,
+        "calendar_days": 365,
+        "label": "1 year",
+        "title": "1-Year",
+    },
+    "3Y": {
+        "key": "3Y",
+        "years": 3.0,
+        "trading_days": 756,
+        "calendar_days": 1095,
+        "label": "3 years",
+        "title": "3-Year",
+    },
+}
+
+
+def infer_horizon_from_years(years: float) -> str:
+    if years <= 0.35:
+        return "3M"
+    if years <= 0.75:
+        return "6M"
+    if years <= 1.5:
+        return "1Y"
+    return "3Y"
 
 
 class AdvisorSettings(BaseModel):
@@ -36,7 +115,8 @@ class AdvisorSettings(BaseModel):
     max_initial_buy_weight: float = Field(default=0.25, ge=0.05, le=1.0)
     long_term_hurdle_cagr: float = Field(default=0.045, ge=0.0, le=0.25)
     min_deploy_expected_cagr: float = Field(default=0.14, ge=0.0, le=0.50)
-    compounding_horizon_years: int = Field(default=3, ge=1, le=10)
+    investment_horizon: str = Field(default="3Y", pattern=r"^(3M|6M|1Y|3Y)$")
+    compounding_horizon_years: float = Field(default=3.0, ge=0.25, le=10.0)
     ltcg_cliff_guard_days: int = Field(default=60, ge=0, le=180)
     allow_etfs_and_cash: bool = Field(default=True)
 
@@ -46,10 +126,11 @@ class AdvisorSettings(BaseModel):
     cess_rate: float = Field(default=0.04, ge=0.0, le=0.20)
     ltcg_exemption_inr: float = Field(default=125000.0, ge=0.0)
 
-    # Gemini Low-Cost Family AI Configuration
+    # Gemini AI Configuration (Low-Cost Default + Optional Deep Thinking Models)
     ai_enabled: bool = Field(default=True)
     gemini_fast_model: str = Field(default="gemini-3.1-flash-lite")
     gemini_deep_model: str = Field(default="gemini-3.1-flash-lite")
+    gemini_thinking_level: str = Field(default="off", pattern=r"^(off|low|medium|high)$")
     materiality_cache_days: int = Field(default=14, ge=0, le=90)
     materiality_price_move_pct: float = Field(default=0.08, ge=0.01, le=0.50)
     monthly_ai_budget_usd: float = Field(default=5.0, ge=0.0, le=500.0)
@@ -57,6 +138,27 @@ class AdvisorSettings(BaseModel):
 
     # Watchlist & Custom Tickers
     watchlist: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _sync_horizon_fields(cls, data):
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        ih = out.get("investment_horizon")
+        chy = out.get("compounding_horizon_years")
+        if ih in HORIZON_SPECS:
+            out["compounding_horizon_years"] = HORIZON_SPECS[ih]["years"]
+        elif ih is None and chy is not None:
+            try:
+                out["investment_horizon"] = infer_horizon_from_years(float(chy))
+            except (TypeError, ValueError):
+                pass
+        return out
+
+
+def horizon_spec(cfg: AdvisorSettings) -> dict:
+    return HORIZON_SPECS.get(cfg.investment_horizon, HORIZON_SPECS["3Y"])
 
 
 CADENCE_HOURS = {
@@ -137,9 +239,9 @@ def get_advisor_settings(session) -> AdvisorSettings:
         return defaults
     try:
         raw = json.loads(row.value_json)
-        # Auto-migrate retired Gemini 2.x defaults to fast live Gemini 3.1 Flash Lite
+        # Auto-migrate only retired Gemini 1.5 / 2.0 defaults (keep live 2.5+ models selectable)
         for mf in ("gemini_fast_model", "gemini_deep_model"):
-            if raw.get(mf) in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+            if raw.get(mf) in ("gemini-2.0-flash", "gemini-1.5-flash"):
                 raw[mf] = "gemini-3.1-flash-lite"
         return AdvisorSettings(**raw)
     except Exception:
@@ -161,6 +263,10 @@ def update_advisor_settings(session, patch: dict) -> AdvisorSettings:
         patch.pop(secret_field, None)
 
     merged = {**current, **{k: v for k, v in patch.items() if v is not None}}
+    if "investment_horizon" in patch and patch["investment_horizon"] in HORIZON_SPECS:
+        merged["compounding_horizon_years"] = HORIZON_SPECS[patch["investment_horizon"]]["years"]
+    elif "compounding_horizon_years" in patch and patch["compounding_horizon_years"] is not None:
+        merged.pop("investment_horizon", None)
     if "watchlist" in merged and isinstance(merged["watchlist"], list):
         merged["watchlist"] = sorted(
             {

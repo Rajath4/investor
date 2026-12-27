@@ -154,16 +154,16 @@ test("v2 4-workspace advisor flow: setup, holdings, review, 3Y math, radar switc
   });
   expect(revResp.ok()).toBeTruthy();
 
-  // 1. Open Action Desk
+  // 1. Portfolio tab
   await page.goto("/");
-  await expect(page.getByText("Personal CIO Action Plan")).toBeVisible();
-  await expect(page.getByText("Your Holdings & Living Theses")).toBeVisible();
+  await expect(page.getByText("Advisor Verdict")).toBeVisible();
+  await expect(page.getByText("Active Holdings")).toBeVisible();
   await expect(page.getByText("WEAKCO").first()).toBeVisible();
 
-  // Expand Layer 2 ("Why & 3Y Math") on the top recommendation
-  await page.getByRole("button", { name: "Why & 3Y Math" }).first().click();
+  // Expand Layer 2 ("3Y Math & Charges") on the top recommendation
+  await page.getByRole("button", { name: "3Y Math & Charges" }).first().click();
   await expect(
-    page.getByText("Manual Groww Execution Ticket & Friction Audit"),
+    page.getByText("After-Tax Switching Hurdle & Cost Breakdown"),
   ).toBeVisible();
 
   await page.screenshot({
@@ -171,34 +171,34 @@ test("v2 4-workspace advisor flow: setup, holdings, review, 3Y math, radar switc
     fullPage: true,
   });
 
-  // Open Layer 3 Stock Dossier Drawer
-  await page.getByRole("button", { name: "AI Dossier" }).first().click();
-  await expect(page.getByText("Executive Investment Verdict")).toBeVisible();
+  // Open Layer 3 Stock Dossier Drawer & verify 5-horizon Outlook table
+  await page.getByRole("button", { name: "Full AI Analysis" }).first().click();
+  await expect(page.getByText("Return Outlook (Worst · Likely · Best Case)")).toBeVisible();
+  await expect(page.getByText("1 month")).toBeVisible();
+  await expect(page.getByText("3 years")).toBeVisible();
   await page.getByRole("button", { name: "Close dossier" }).click();
 
-  // 2. Market Radar & Head-to-Head 3Y After-Tax Switch Simulator
-  await page.getByRole("button", { name: "Market Radar" }).first().click();
+  // 2. Market Finder tab
+  await page.getByRole("button", { name: "Market Finder" }).first().click();
   await expect(
-    page.getByText("Head-to-Head 3-Year After-Tax Switch Simulator"),
+    page.getByText("Market Finder & Swap Report"),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Compare 3Y After-Tax" }).click();
-  await expect(page.getByText("3Y Net Delta:")).toBeVisible();
 
-  // 3. Advisor & History Chat
-  await page.getByRole("button", { name: "Advisor & History" }).first().click();
+  // 3. Ask Advisor tab
+  await page.getByRole("button", { name: "Ask Advisor" }).first().click();
   await expect(
-    page.getByText("Ask Your Personal Investment Advisor"),
+    page.getByText("Ask Your Advisor"),
   ).toBeVisible();
   await page
-    .getByPlaceholder(/Should I sell WEAKCO/i)
+    .getByPlaceholder(/Should I swap/i)
     .fill("Compare WEAKCO vs SUPERCO");
   await page.getByRole("button", { name: "Ask", exact: true }).click();
-  await expect(page.getByText("Review Journal")).toBeVisible();
+  await expect(page.getByText("3Y Net Delta:")).toBeVisible();
 
-  // 4. Wealth & Tax + Settings Modal
-  await page.getByRole("button", { name: "Wealth & Tax" }).first().click();
+  // 4. Tax & CSV + Settings Modal
+  await page.getByRole("button", { name: "Tax & CSV" }).first().click();
   await expect(
-    page.getByText("Wealth Compounding & Benchmark Truth"),
+    page.getByText("Capital Gains Tax"),
   ).toBeVisible();
 
   await page.getByRole("button", { name: "Open Settings" }).click();

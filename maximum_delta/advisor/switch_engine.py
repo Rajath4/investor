@@ -12,14 +12,14 @@ Core Investor Rules:
      meaningful tax without urgent thesis danger, emit `WAIT_FOR_LTCG` instead of premature selling.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import math
 from types import SimpleNamespace
 from uuid import uuid4
 
 from ..fees import trade_charges
 from ..lots import anniversary, parse_utc, simulate_sale_tax
-from .settings_store import AdvisorSettings
+from .settings_store import AdvisorSettings, horizon_spec
 
 
 def _tax_cfg(cfg: AdvisorSettings):
@@ -34,6 +34,72 @@ def _tax_cfg(cfg: AdvisorSettings):
 def _exit_lt_rate(equity_tax_qualified: bool, cfg: AdvisorSettings) -> float:
     base = cfg.ltcg_rate if equity_tax_qualified else cfg.stcg_rate
     return float(base * (1.0 + cfg.cess_rate))
+
+
+def _horizon_checkpoints(horizon_key: str, years: float) -> list[tuple[str, float]]:
+    if horizon_key == "3M":
+        return [("Now", 0.0), ("1M", 1.0 / 12.0), ("2M", 2.0 / 12.0), ("3M", 0.25)]
+    if horizon_key == "6M":
+        return [("Now", 0.0), ("2M", 2.0 / 12.0), ("4M", 4.0 / 12.0), ("6M", 0.5)]
+    if horizon_key == "1Y":
+        return [("Now", 0.0), ("3M", 0.25), ("6M", 0.5), ("9M", 0.75), ("1Y", 1.0)]
+    if horizon_key == "3Y":
+        return [("Now", 0.0), ("Y1", 1.0), ("Y2", 2.0), ("Y3", 3.0)]
+    return [("Now", 0.0)] + [(f"Y{t}", float(t)) for t in range(1, max(1, int(round(years))) + 1)]
+
+
+def _exit_tax_rate_for_new(
+    equity_tax_qualified: bool, holding_years: float, cfg: AdvisorSettings
+) -> tuple[float, str]:
+    mult = 1.0 + cfg.cess_rate
+    if not equity_tax_qualified:
+        return float(cfg.stcg_rate * mult), "STCG/Slab"
+    if holding_years < 1.0:
+        return float(cfg.stcg_rate * mult), "STCG"
+    return float(cfg.ltcg_rate * mult), "LTCG"
+
+
+def _exit_tax_rate_for_incumbent(
+    lots: list[dict],
+    sell_qty: float,
+    equity_tax_qualified: bool,
+    horizon_cal_days: int,
+    cfg: AdvisorSettings,
+    as_of: datetime,
+) -> tuple[float, str]:
+    mult = 1.0 + cfg.cess_rate
+    if not equity_tax_qualified:
+        return float(cfg.stcg_rate * mult), "STCG/Slab"
+    st_rate = float(cfg.stcg_rate * mult)
+    lt_rate = float(cfg.ltcg_rate * mult)
+    exit_dt = as_of + timedelta(days=horizon_cal_days)
+    rem = float(sell_qty)
+    lt_qty = 0.0
+    tot_qty = 0.0
+    for lot in lots or []:
+        used = min(rem, float(lot.get("quantity", 0.0)))
+        if used <= 0:
+            continue
+        acq = parse_utc(lot["date"])
+        if exit_dt > anniversary(acq):
+            lt_qty += used
+        tot_qty += used
+        rem -= used
+        if rem <= 1e-8:
+            break
+    if tot_qty <= 0:
+        if horizon_cal_days >= 365:
+            return lt_rate, "LTCG"
+        return st_rate, "STCG"
+    lt_share = lt_qty / tot_qty
+    rate = lt_share * lt_rate + (1.0 - lt_share) * st_rate
+    if lt_share >= 0.99:
+        label = "LTCG"
+    elif lt_share <= 0.01:
+        label = "STCG"
+    else:
+        label = "Mixed STCG/LTCG"
+    return float(rate), label
 
 
 def inspect_lot_ltcg_cliff(
@@ -96,13 +162,21 @@ def compare_hold_vs_switch(
     cfg: AdvisorSettings,
     sell_fraction: float = 1.0,
 ) -> dict:
-    """Exact 3-Year After-Tax Terminal Wealth comparison: Hold Incumbent (or Cash) vs Buy Challenger."""
+    """Exact After-Tax Terminal Wealth comparison over the configured window: Hold Incumbent (or Cash) vs Buy Challenger."""
     now_dt = datetime.now(timezone.utc)
-    years = cfg.compounding_horizon_years
+    spec = horizon_spec(cfg)
+    horizon_key = spec["key"]
+    horizon_label = spec["label"]
+    horizon_title = spec["title"]
+    cal_days = int(spec["calendar_days"])
+    years = float(spec["years"])
+    checkpoints = _horizon_checkpoints(horizon_key, years)
+
     chal_price = float(challenger_profile["price"])
     chal_adv = float(challenger_profile.get("features", {}).get("average_traded_value") or 5e7)
+    chal_eq_qual = bool(challenger_profile.get("equity_tax_qualified", True))
     r_new = float(challenger_dossier.get("base_3y_cagr", challenger_profile["base_3y_cagr"]))
-    tau_new = _exit_lt_rate(challenger_profile.get("equity_tax_qualified", True), cfg)
+    tau_new_T, new_tax_label = _exit_tax_rate_for_new(chal_eq_qual, years, cfg)
 
     # Mode 1: Deploying Idle Cash into Challenger
     if holding is None:
@@ -120,21 +194,28 @@ def compare_hold_vs_switch(
         # Idle cash baseline (~3.5% bank/savings after-tax equivalent)
         r_cash = 0.035
         curve = []
-        for t in range(0, years + 1):
+        for label, t in checkpoints:
+            tau_t, _ = _exit_tax_rate_for_new(chal_eq_qual, t, cfg)
             w_hold = round(gross_val * ((1.0 + r_cash) ** t), 2)
             gross_new_t = buy_notional * ((1.0 + r_new) ** t) + residual * ((1.0 + r_cash) ** t)
             gain_new_t = max(0.0, buy_notional * (((1.0 + r_new) ** t) - 1.0))
-            w_new = round(gross_new_t - (tau_new * gain_new_t if t > 0 else 0.0), 2)
-            curve.append({"year": f"Y{t}", "hold_inr": w_hold, "switch_inr": w_new})
+            w_new = round(gross_new_t - (tau_t * gain_new_t if t > 0 else 0.0), 2)
+            curve.append({"year": label, "hold_inr": w_hold, "switch_inr": w_new})
 
         w_hold_T = curve[-1]["hold_inr"]
         w_new_T = curve[-1]["switch_inr"]
+        net_adv = round(w_new_T - w_hold_T, 2)
         clears = bool(buy_qty > 0 and r_new >= cfg.min_deploy_expected_cagr and w_new_T > w_hold_T)
         return {
             "mode": "deploy_cash",
             "incumbent_symbol": "CASH",
             "challenger_symbol": challenger_profile["symbol"],
+            "horizon_key": horizon_key,
+            "horizon_label": horizon_label,
+            "horizon_title": horizon_title,
             "horizon_years": years,
+            "challenger_exit_tax_type": new_tax_label,
+            "incumbent_exit_tax_type": "Cash",
             "capital_evaluated_inr": round(gross_val, 2),
             "sell_quantity": 0,
             "sell_price": 0.0,
@@ -152,7 +233,8 @@ def compare_hold_vs_switch(
             "challenger_3y_cagr": r_new,
             "terminal_hold_after_tax_inr": w_hold_T,
             "terminal_switch_after_tax_inr": w_new_T,
-            "net_3y_advantage_inr": round(w_new_T - w_hold_T, 2),
+            "net_advantage_inr": net_adv,
+            "net_3y_advantage_inr": net_adv,
             "breakeven_cagr_required": round(r_cash + 0.005, 4),
             "hurdle_cagr_required": round(cfg.min_deploy_expected_cagr, 4),
             "clears_hurdle": clears,
@@ -167,6 +249,7 @@ def compare_hold_vs_switch(
     gross_proceeds = sell_qty * sell_price
     cost_slice = float(holding["cost_basis"]) * (sell_qty / total_qty) if total_qty > 0 else 0.0
     inc_adv = float((incumbent_profile or {}).get("features", {}).get("average_traded_value") or 5e7)
+    inc_eq_qual = bool((incumbent_profile or {}).get("equity_tax_qualified", True))
 
     sell_charges = trade_charges("sell", gross_proceeds, quantity=sell_qty, adv=inc_adv)
     realized_fy = (tax_summary or {}).get("realized") or {}
@@ -194,29 +277,31 @@ def compare_hold_vs_switch(
     total_friction = sell_charges["total"] + buy_charges["total"] + immediate_tax
 
     r_hold = float((incumbent_dossier or {}).get("base_3y_cagr", (incumbent_profile or {}).get("base_3y_cagr", 0.12)))
-    tau_hold = _exit_lt_rate((incumbent_profile or {}).get("equity_tax_qualified", True), cfg)
+    _, hold_tax_label = _exit_tax_rate_for_incumbent(
+        holding.get("lots", []), sell_qty, inc_eq_qual, cal_days, cfg, now_dt
+    )
 
     curve = []
-    for t in range(0, years + 1):
-        v_hold_t = gross_proceeds * ((1.0 + r_hold) ** t)
-        gain_hold_t = max(0.0, v_hold_t - cost_slice)
-        # At t=0 show current net liquidation vs switched net capital; for t>=1 show LTCG after-tax wealth
-        w_hold_t = (
-            round(gross_proceeds, 2)
-            if t == 0
-            else round(v_hold_t - tau_hold * gain_hold_t, 2)
-        )
-        v_sw_t = buy_notional * ((1.0 + r_new) ** t) + residual * ((1.035) ** t)
-        gain_sw_t = max(0.0, buy_notional * (((1.0 + r_new) ** t) - 1.0))
-        w_sw_t = (
-            round(buy_notional + residual, 2)
-            if t == 0
-            else round(v_sw_t - tau_new * gain_sw_t, 2)
-        )
-        curve.append({"year": f"Y{t}", "hold_inr": w_hold_t, "switch_inr": w_sw_t})
+    for label, t in checkpoints:
+        if t == 0.0:
+            w_hold_t = round(gross_proceeds, 2)
+            w_sw_t = round(buy_notional + residual, 2)
+        else:
+            tau_hold_t, _ = _exit_tax_rate_for_incumbent(
+                holding.get("lots", []), sell_qty, inc_eq_qual, int(round(t * 365)), cfg, now_dt
+            )
+            tau_new_t, _ = _exit_tax_rate_for_new(chal_eq_qual, t, cfg)
+            v_hold_t = gross_proceeds * ((1.0 + r_hold) ** t)
+            gain_hold_t = max(0.0, v_hold_t - cost_slice)
+            w_hold_t = round(v_hold_t - tau_hold_t * gain_hold_t, 2)
+            v_sw_t = buy_notional * ((1.0 + r_new) ** t) + residual * ((1.035) ** t)
+            gain_sw_t = max(0.0, buy_notional * (((1.0 + r_new) ** t) - 1.0))
+            w_sw_t = round(v_sw_t - tau_new_t * gain_sw_t, 2)
+        curve.append({"year": label, "hold_inr": w_hold_t, "switch_inr": w_sw_t})
 
     w_hold_T = curve[-1]["hold_inr"]
     w_switch_T = curve[-1]["switch_inr"]
+    net_adv = round(w_switch_T - w_hold_T, 2)
 
     # Solve exact breakeven challenger CAGR and inertia-hurdle CAGR
     def _terminal_switch_for_rate(rate: float) -> float:
@@ -224,13 +309,13 @@ def compare_hold_vs_switch(
             return residual
         vt = buy_notional * ((1.0 + rate) ** years) + residual * ((1.035) ** years)
         gt = max(0.0, buy_notional * (((1.0 + rate) ** years) - 1.0))
-        return vt - tau_new * gt
+        return vt - tau_new_T * gt
 
     def _solve_rate(target_wealth: float) -> float:
         if buy_notional <= 0:
             return 0.99
-        lo, hi = -0.25, 0.80
-        for _ in range(30):
+        lo, hi = -0.25, (5.0 if years < 1.0 else 0.80)
+        for _ in range(40):
             mid = 0.5 * (lo + hi)
             if _terminal_switch_for_rate(mid) < target_wealth:
                 lo = mid
@@ -255,7 +340,12 @@ def compare_hold_vs_switch(
         "mode": "switch_holding",
         "incumbent_symbol": holding["symbol"],
         "challenger_symbol": challenger_profile["symbol"],
+        "horizon_key": horizon_key,
+        "horizon_label": horizon_label,
+        "horizon_title": horizon_title,
         "horizon_years": years,
+        "challenger_exit_tax_type": new_tax_label,
+        "incumbent_exit_tax_type": hold_tax_label,
         "capital_evaluated_inr": round(gross_proceeds, 2),
         "sell_quantity": sell_qty,
         "sell_price": sell_price,
@@ -275,7 +365,8 @@ def compare_hold_vs_switch(
         "terminal_hold_after_tax_inr": w_hold_T,
         "terminal_switch_after_tax_inr": w_switch_T,
         "hurdle_target_wealth_inr": round(hurdle_target_wealth, 2),
-        "net_3y_advantage_inr": round(w_switch_T - w_hold_T, 2),
+        "net_advantage_inr": net_adv,
+        "net_3y_advantage_inr": net_adv,
         "breakeven_cagr_required": breakeven_cagr,
         "hurdle_cagr_required": hurdle_cagr,
         "clears_hurdle": clears_hurdle,
@@ -295,6 +386,12 @@ def build_portfolio_action_plan(
     cfg: AdvisorSettings,
 ) -> dict:
     """Evaluate every holding and cash balance to produce crystal-clear investor Action Tickets."""
+    spec = horizon_spec(cfg)
+    h_key = spec["key"]
+    h_label = spec["label"]
+    h_title = spec["title"]
+    h_cal_days = int(spec["calendar_days"])
+
     capital = float(portfolio_state.get("capital") or portfolio_state.get("cash") or 0.0)
     available_cash = float(portfolio_state.get("cash") or 0.0)
     holdings = list(portfolio_state.get("holdings") or [])
@@ -397,13 +494,17 @@ def build_portfolio_action_plan(
                             "notional_inr": comp["capital_evaluated_inr"],
                             "immediate_tax_inr": comp["immediate_tax_inr"],
                             "charges_inr": round(comp["sell_charges_inr"] + comp["buy_charges_inr"], 2),
+                            "horizon_key": h_key,
+                            "horizon_label": h_label,
+                            "horizon_title": h_title,
+                            "net_advantage_inr": comp["net_advantage_inr"],
                             "net_3y_advantage_inr": comp["net_3y_advantage_inr"],
                             "conviction": float(best_c_dos.get("conviction", 8.0)),
                             "headline": f"Exit broken thesis in {sym.split(':')[-1]} → Upgrade to {best_c_prof['symbol'].split(':')[-1]}",
                             "why_plain_english": (
                                 f"{sym.split(':')[-1]} shows thesis deterioration ({dos.get('one_line_verdict', 'weakening fundamentals')}). "
-                                f"Rotating into {best_c_prof['symbol'].split(':')[-1]} (~{comp['challenger_3y_cagr']*100:.1f}%/yr est. 3Y CAGR) "
-                                f"projects +₹{max(0, comp['net_3y_advantage_inr']):,.0f} higher 3-year after-tax wealth."
+                                f"Rotating into {best_c_prof['symbol'].split(':')[-1]} (~{comp['challenger_3y_cagr']*100:.1f}%/yr est. return) "
+                                f"projects +₹{max(0, comp['net_3y_advantage_inr']):,.0f} higher {h_label} after-tax wealth."
                             ),
                             "comparison": comp,
                         }
@@ -415,6 +516,11 @@ def build_portfolio_action_plan(
             net_cash = max(0.0, mkt_val - full_sell_fee - full_sell_tax)
             freed_cash_inr += net_cash
             active_stock_count = max(0, active_stock_count - 1)
+            years = float(spec["years"])
+            r_cash = 0.035
+            expected_cash_end = net_cash * ((1.0 + r_cash) ** years)
+            expected_broken_end = mkt_val * ((1.0 + min(cagr, -0.05)) ** years)
+            sell_edge_inr = round(max(0.0, expected_cash_end - expected_broken_end), 2)
             actions.append(
                 {
                     "id": f"act-{uuid4().hex[:10]}",
@@ -427,12 +533,16 @@ def build_portfolio_action_plan(
                     "notional_inr": round(mkt_val, 2),
                     "immediate_tax_inr": round(full_sell_tax, 2),
                     "charges_inr": round(full_sell_fee, 2),
-                    "net_3y_advantage_inr": round(mkt_val * 0.20, 2),
+                    "horizon_key": h_key,
+                    "horizon_label": h_label,
+                    "horizon_title": h_title,
+                    "net_advantage_inr": sell_edge_inr,
+                    "net_3y_advantage_inr": sell_edge_inr,
                     "conviction": 8.5,
                     "headline": f"Sell {sym.split(':')[-1]} to protect capital (Thesis Broken)",
                     "why_plain_english": (
                         f"{dos.get('one_line_verdict') or 'Fundamental & forensic deterioration detected.'} "
-                        f"Protecting principal outweighs tax inertia when permanent-loss risk rises."
+                        f"Protecting principal outweighs tax inertia when permanent-loss risk rises over the next {h_label}."
                     ),
                     "comparison": None,
                 }
@@ -453,7 +563,7 @@ def build_portfolio_action_plan(
             )
             if comp["clears_hurdle"]:
                 # Check LTCG Cliff Guard before triggering unnecessary STCG!
-                if cliff["near_cliff"]:
+                if cliff["near_cliff"] and (cliff["days_to_ltcg"] or 0) < h_cal_days:
                     actions.append(
                         {
                             "id": f"act-{uuid4().hex[:10]}",
@@ -469,11 +579,15 @@ def build_portfolio_action_plan(
                             "tax_saved_inr": cliff["tax_saved_if_wait"],
                             "immediate_tax_inr": 0.0,
                             "charges_inr": 0.0,
+                            "horizon_key": h_key,
+                            "horizon_label": h_label,
+                            "horizon_title": h_title,
+                            "net_advantage_inr": cliff["tax_saved_if_wait"],
                             "net_3y_advantage_inr": cliff["tax_saved_if_wait"],
                             "conviction": conv,
                             "headline": f"Wait {cliff['days_to_ltcg']} days on {sym.split(':')[-1]} to unlock LTCG (saves ₹{cliff['tax_saved_if_wait']:,.0f})",
                             "why_plain_english": (
-                                f"{best_c_prof['symbol'].split(':')[-1]} offers higher 3Y upside, but {sym.split(':')[-1]} has no urgent forensic danger "
+                                f"{best_c_prof['symbol'].split(':')[-1]} offers higher {h_key} upside, but {sym.split(':')[-1]} has no urgent forensic danger "
                                 f"and crosses the 12-month LTCG milestone on {cliff['unlock_date']} — saving ₹{cliff['tax_saved_if_wait']:,.0f} in STCG tax."
                             ),
                             "comparison": comp,
@@ -507,18 +621,22 @@ def build_portfolio_action_plan(
                         "notional_inr": comp["capital_evaluated_inr"],
                         "immediate_tax_inr": comp["immediate_tax_inr"],
                         "charges_inr": round(comp["sell_charges_inr"] + comp["buy_charges_inr"], 2),
+                        "horizon_key": h_key,
+                        "horizon_label": h_label,
+                        "horizon_title": h_title,
+                        "net_advantage_inr": comp["net_advantage_inr"],
                         "net_3y_advantage_inr": comp["net_3y_advantage_inr"],
                         "conviction": float(best_c_dos.get("conviction", 8.0)),
                         "headline": f"High-conviction upgrade: {sym.split(':')[-1]} → {best_c_prof['symbol'].split(':')[-1]}",
                         "why_plain_english": (
                             f"Even after ₹{comp['immediate_tax_inr']:,.0f} tax and ₹{comp['sell_charges_inr'] + comp['buy_charges_inr']:,.0f} charges, "
-                            f"{best_c_prof['symbol'].split(':')[-1]} (~{comp['challenger_3y_cagr']*100:.1f}%/yr 3Y CAGR) clears your "
-                            f"+{cfg.long_term_hurdle_cagr*100:.1f}%/yr long-term hurdle by +₹{comp['net_3y_advantage_inr']:,.0f} over {cfg.compounding_horizon_years} years."
+                            f"{best_c_prof['symbol'].split(':')[-1]} (~{comp['challenger_3y_cagr']*100:.1f}%/yr est. return) clears your "
+                            f"+{cfg.long_term_hurdle_cagr*100:.1f}%/yr long-term hurdle by +₹{comp['net_3y_advantage_inr']:,.0f} over {h_label}."
                         ),
                         "comparison": comp,
                     }
                 )
-                holding_verdicts.append({"symbol": sym, "verdict": "SWITCH", "reason": "Challenger cleared 3Y after-tax hurdle"})
+                holding_verdicts.append({"symbol": sym, "verdict": "SWITCH", "reason": f"Challenger cleared {h_key} after-tax hurdle"})
                 continue
 
         # Path 1C: Soft Single-Stock Concentration Trim (ONLY if oversized >35% AND conviction is moderate <8.0)
@@ -551,6 +669,10 @@ def build_portfolio_action_plan(
                         "notional_inr": round(trim_notional, 2),
                         "immediate_tax_inr": round(trim_tax, 2),
                         "charges_inr": round(trim_fee, 2),
+                        "horizon_key": h_key,
+                        "horizon_label": h_label,
+                        "horizon_title": h_title,
+                        "net_advantage_inr": 0.0,
                         "net_3y_advantage_inr": 0.0,
                         "conviction": conv,
                         "headline": f"Trim oversized {sym.split(':')[-1]} ({weight*100:.0f}% → 25% weight)",
@@ -572,8 +694,8 @@ def build_portfolio_action_plan(
                 "symbol": sym,
                 "verdict": "HOLD",
                 "reason": (
-                    f"Long-term compounder (~{cagr*100:.1f}%/yr est. 3Y CAGR); "
-                    f"holding avoids ₹{avoided:,.0f} in immediate tax & switching friction."
+                    f"Compounder (~{cagr*100:.1f}%/yr est. return); "
+                    f"holding for {h_label} avoids ₹{avoided:,.0f} in immediate tax & switching friction."
                 ),
                 "avoided_friction_inr": round(avoided, 2),
             }
@@ -662,6 +784,10 @@ def build_portfolio_action_plan(
                     "notional_inr": comp["buy_notional_inr"],
                     "immediate_tax_inr": 0.0,
                     "charges_inr": comp["buy_charges_inr"],
+                    "horizon_key": h_key,
+                    "horizon_label": h_label,
+                    "horizon_title": h_title,
+                    "net_advantage_inr": comp["net_advantage_inr"],
                     "net_3y_advantage_inr": comp["net_3y_advantage_inr"],
                     "conviction": float(b_dos.get("conviction", 8.0)),
                     "headline": (
@@ -670,8 +796,8 @@ def build_portfolio_action_plan(
                     ),
                     "why_plain_english": (
                         f"{b_dos.get('one_line_verdict') or b_prof['company_name']} "
-                        f"Deploying idle cash at ~{comp['challenger_3y_cagr']*100:.1f}%/yr expected 3Y CAGR "
-                        f"adds +₹{comp['net_3y_advantage_inr']:,.0f} estimated after-tax wealth over {cfg.compounding_horizon_years} years vs cash."
+                        f"Deploying idle cash at ~{comp['challenger_3y_cagr']*100:.1f}%/yr expected return "
+                        f"adds +₹{comp['net_3y_advantage_inr']:,.0f} estimated after-tax wealth over {h_label} vs cash."
                     ),
                     "comparison": comp,
                 }
@@ -686,6 +812,9 @@ def build_portfolio_action_plan(
     )
     return {
         "verdict_code": verdict_banner,
+        "horizon_key": h_key,
+        "horizon_label": h_label,
+        "horizon_title": h_title,
         "actions": actions,
         "holding_verdicts": holding_verdicts,
         "churn_and_tax_saved_inr": round(churn_and_tax_saved_inr, 2),

@@ -24,21 +24,52 @@ from pydantic import BaseModel, Field
 from typing import Literal
 
 from ..db import append, digest, latest, records, stamp
-from .settings_store import AdvisorSettings, resolve_secret
+from .settings_store import AdvisorSettings, horizon_spec, resolve_secret
 
 logger = logging.getLogger("maximum_delta.advisor.committee")
 
-# Official approximate USD per 1M token pricing for low-cost Gemini family tracking
+# Official approximate USD per 1M token pricing for Gemini model family tracking
 GEMINI_PRICING_PER_M: dict[str, tuple[float, float]] = {
     "gemini-3.1-flash-lite": (0.075, 0.30),
     "gemini-flash-lite-latest": (0.075, 0.30),
     "gemini-3.5-flash-lite": (0.075, 0.30),
-    "gemini-3.8-flash": (0.15, 0.60),
+    "gemini-2.5-flash-lite": (0.075, 0.30),
     "gemini-flash-latest": (0.15, 0.60),
-    "gemini-pro-latest": (1.25, 10.00),
     "gemini-2.5-flash": (0.15, 0.60),
+    "gemini-3-flash-preview": (0.15, 0.60),
+    "gemini-3.5-flash": (0.15, 0.60),
+    "gemini-3.6-flash": (0.15, 0.60),
+    "gemini-3.7-flash": (0.15, 0.60),
+    "gemini-3.8-flash": (0.15, 0.60),
+    "gemini-2.5-pro": (1.25, 10.00),
+    "gemini-3.1-pro-preview": (1.25, 10.00),
+    "gemini-pro-latest": (1.25, 10.00),
+    "gemini-4-helium": (2.00, 12.00),
+    "gemini-4-carbon": (2.00, 12.00),
+    "gemini-4-hydrogen": (2.00, 12.00),
+    "gemini-4-neon": (2.00, 12.00),
+    "gemini-4-argon": (2.00, 12.00),
+    "deep-research-preview-04-2026": (2.00, 12.00),
+    "deep-research-max-preview-04-2026": (2.50, 15.00),
     "gemini-2.0-flash": (0.10, 0.40),
 }
+
+
+def _is_deep_model(model_name: str) -> bool:
+    m = (model_name or "").lower()
+    return any(
+        tok in m
+        for tok in ("pro", "gemini-4", "deep-research", "helium", "neon", "carbon", "hydrogen", "argon")
+    )
+
+
+def _thinking_config(model_name: str, thinking_level: str) -> dict | None:
+    level = (thinking_level or "off").lower()
+    if level == "off" or level not in ("low", "medium", "high"):
+        return None
+    if model_name.startswith("gemini-2.5-"):
+        return {"thinkingBudget": {"low": 1024, "medium": 4096, "high": 12288}[level]}
+    return {"thinkingLevel": level.upper()}
 
 
 class StockCommitteeSchema(BaseModel):
@@ -96,11 +127,12 @@ def call_gemini_json(
     system_prompt: str,
     user_payload: dict,
     cfg: AdvisorSettings,
+    thinking_level: str | None = None,
     transport=None,
 ) -> tuple[dict | None, dict]:
-    """Invoke Gemini JSON mode with automatic model fallback and exact cost ledgering."""
+    """Invoke Gemini JSON mode with optional deep thinking, model fallback, and exact cost ledgering."""
     api_key = resolve_secret("GEMINI_API_KEY")
-    if os.environ.get("ADVISOR_DISABLE_AI") == "1":
+    if transport is None and os.environ.get("ADVISOR_DISABLE_AI") == "1":
         return None, {"status": "skipped_ai_disabled", "cost_usd": 0.0}
     if not cfg.ai_enabled or not api_key:
         return None, {"status": "skipped_no_key", "cost_usd": 0.0}
@@ -109,10 +141,14 @@ def call_gemini_json(
     if spent >= cfg.monthly_ai_budget_usd:
         return None, {"status": "budget_capped", "cost_usd": 0.0, "spent_usd": spent}
 
-    # Prioritize fast, responsive live Gemini Flash models
+    t_level = (thinking_level if thinking_level is not None else cfg.gemini_thinking_level) or "off"
+    if t_level not in ("off", "low", "medium", "high"):
+        t_level = "off"
+
+    # Keep live 2.5+ and Gemini 4 models untouched; only normalize retired 1.5/2.0 defaults
     normalized_pref = (
         "gemini-3.1-flash-lite"
-        if preferred_model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash")
+        if preferred_model in ("gemini-2.0-flash", "gemini-1.5-flash")
         else preferred_model
     )
     candidates = []
@@ -128,74 +164,92 @@ def call_gemini_json(
             + quote(model_name, safe="")
             + ":generateContent"
         )
-        body = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": context_text}]}],
-            "generationConfig": {
+        t_cfg = _thinking_config(model_name, t_level)
+        attempts = [t_cfg, None] if t_cfg is not None else [None]
+        deep_mode = t_level != "off" or _is_deep_model(model_name)
+        timeout_sec = 90 if deep_mode else 25
+        max_tokens = 8192 if deep_mode else 2400
+
+        for attempt_cfg in attempts:
+            gen_cfg: dict = {
                 "temperature": 0.2,
-                "maxOutputTokens": 2400,
+                "maxOutputTokens": max_tokens,
                 "responseMimeType": "application/json",
-            },
-        }
-        started = time.monotonic()
-        try:
-            with httpx.Client(timeout=20, transport=transport) as client:
-                resp = client.post(
-                    url,
-                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                    json=body,
+            }
+            if attempt_cfg is not None:
+                gen_cfg["thinkingConfig"] = attempt_cfg
+            body = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": context_text}]}],
+                "generationConfig": gen_cfg,
+            }
+            started = time.monotonic()
+            try:
+                with httpx.Client(timeout=timeout_sec, transport=transport) as client:
+                    resp = client.post(
+                        url,
+                        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                        json=body,
+                    )
+                    if resp.status_code == 400 and attempt_cfg is not None:
+                        # Retry same model once without thinkingConfig if model rejects the param
+                        last_err = f"HTTP_400_thinking_{model_name}"
+                        continue
+                    if resp.status_code in (400, 404, 429, 503):
+                        last_err = f"HTTP_{resp.status_code}_{model_name}"
+                        break
+                    resp.raise_for_status()
+                    raw = resp.json()
+
+                cand = (raw.get("candidates") or [{}])[0]
+                parts = ((cand.get("content") or {}).get("parts") or [])
+                text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+                if text.startswith("```"):
+                    text = text.strip("`")
+                    if text.startswith("json"):
+                        text = text[4:].strip()
+                parsed = json.loads(text)
+
+                usage_meta = raw.get("usageMetadata") or {}
+                in_tok = int(usage_meta.get("promptTokenCount") or (len(system_prompt + context_text) // 4))
+                out_tok = int(usage_meta.get("candidatesTokenCount") or (len(text) // 4))
+                in_rate, out_rate = GEMINI_PRICING_PER_M.get(model_name, (0.15, 0.60))
+                cost_usd = round((in_tok * in_rate + out_tok * out_rate) / 1_000_000.0, 6)
+                eff_thinking = t_level if attempt_cfg is not None else "off"
+
+                usage_rec = append(
+                    session,
+                    "model_usage",
+                    task_label,
+                    {
+                        "provider": "gemini",
+                        "model": model_name,
+                        "thinking_level": eff_thinking,
+                        "candidate": target_key,
+                        "task": task_label,
+                        "input_tokens": in_tok,
+                        "output_tokens": out_tok,
+                        "cost_usd": cost_usd,
+                        "cost_inr": round(cost_usd * cfg.usd_to_inr, 4),
+                        "cost_type": "actual",
+                        "latency_sec": round(time.monotonic() - started, 3),
+                        "status": "complete",
+                    },
+                    source="Gemini Advisor Engine",
                 )
-                if resp.status_code in (400, 404, 429, 503):
-                    last_err = f"HTTP_{resp.status_code}_{model_name}"
-                    continue
-                resp.raise_for_status()
-                raw = resp.json()
-
-            cand = (raw.get("candidates") or [{}])[0]
-            parts = ((cand.get("content") or {}).get("parts") or [])
-            text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
-            if text.startswith("```"):
-                text = text.strip("`")
-                if text.startswith("json"):
-                    text = text[4:].strip()
-            parsed = json.loads(text)
-
-            usage_meta = raw.get("usageMetadata") or {}
-            in_tok = int(usage_meta.get("promptTokenCount") or (len(system_prompt + context_text) // 4))
-            out_tok = int(usage_meta.get("candidatesTokenCount") or (len(text) // 4))
-            in_rate, out_rate = GEMINI_PRICING_PER_M.get(model_name, (0.15, 0.60))
-            cost_usd = round((in_tok * in_rate + out_tok * out_rate) / 1_000_000.0, 6)
-
-            usage_rec = append(
-                session,
-                "model_usage",
-                task_label,
-                {
-                    "provider": "gemini",
+                return parsed, {
+                    "status": "complete",
                     "model": model_name,
-                    "candidate": target_key,
-                    "task": task_label,
+                    "thinking_level": eff_thinking,
                     "input_tokens": in_tok,
                     "output_tokens": out_tok,
                     "cost_usd": cost_usd,
-                    "cost_inr": round(cost_usd * cfg.usd_to_inr, 4),
-                    "cost_type": "actual",
-                    "latency_sec": round(time.monotonic() - started, 3),
-                    "status": "complete",
-                },
-                source="Gemini Advisor Engine",
-            )
-            return parsed, {
-                "status": "complete",
-                "model": model_name,
-                "input_tokens": in_tok,
-                "output_tokens": out_tok,
-                "cost_usd": cost_usd,
-                "usage_id": usage_rec["id"],
-            }
-        except Exception as exc:
-            last_err = f"{type(exc).__name__}:{model_name}"
-            logger.debug("gemini_call_error task=%s model=%s err=%s", task_label, model_name, exc)
+                    "usage_id": usage_rec["id"],
+                }
+            except Exception as exc:
+                last_err = f"{type(exc).__name__}:{model_name}"
+                logger.debug("gemini_call_error task=%s model=%s err=%s", task_label, model_name, exc)
+                break
 
     return None, {"status": "fallback_quant", "error": last_err, "cost_usd": 0.0}
 
@@ -273,7 +327,7 @@ def _build_deterministic_fallback_thesis(profile: dict, prior: dict | None = Non
         "Material governance/pledge deterioration or breakdown >25% below fundamental trend",
     ]
     verdict = (
-        f"{profile['primary_lens']} projecting ~{base_cagr*100:.1f}%/yr 3Y compounding ({rdcf['label']})."
+        f"{profile['primary_lens']} projecting ~{base_cagr*100:.1f}%/yr ({rdcf['label']})."
     )
     return {
         "symbol": profile["symbol"],
@@ -314,6 +368,8 @@ def analyze_stock_committee(
     is_held: bool = False,
     holding_context: dict | None = None,
     force: bool = False,
+    model_override: str | None = None,
+    thinking_level_override: str | None = None,
     transport=None,
 ) -> tuple[dict, dict]:
     """Run (or reuse cached) 3-role Stock Investment Committee dossier for one instrument."""
@@ -398,12 +454,13 @@ def analyze_stock_committee(
 
     raw_json, meta = call_gemini_json(
         session,
-        preferred_model=cfg.gemini_fast_model,
+        preferred_model=model_override or cfg.gemini_fast_model,
         task_label="StockCommittee",
         target_key=symbol,
         system_prompt=system_prompt,
         user_payload=payload,
         cfg=cfg,
+        thinking_level=thinking_level_override or cfg.gemini_thinking_level,
         transport=transport,
     )
 
@@ -431,7 +488,8 @@ def analyze_stock_committee(
                 "symbol": symbol,
                 "company_name": profile["company_name"],
                 "analysis_mode": "gemini_committee",
-                "model_used": meta.get("model", cfg.gemini_fast_model),
+                "model_used": meta.get("model", model_override or cfg.gemini_fast_model),
+                "thinking_level": meta.get("thinking_level", thinking_level_override or cfg.gemini_thinking_level),
                 **parsed.model_dump(),
                 "analyzed_price": profile["price"],
                 "latest_fundamental_time": profile.get("latest_fundamental_time"),
@@ -500,9 +558,12 @@ def synthesize_cio_portfolio(
         for c in challenger_profiles[:8]
     ]
 
+    spec = horizon_spec(cfg)
     payload = {
         "total_capital_inr": round(capital, 0),
         "available_cash_inr": round(portfolio_state.get("cash") or 0, 0),
+        "investment_horizon": spec["key"],
+        "investment_horizon_label": spec["label"],
         "preferred_focus_stocks": cfg.preferred_focus_stocks,
         "long_term_switch_hurdle_cagr": cfg.long_term_hurdle_cagr,
         "current_holdings": holdings_summary,
@@ -511,10 +572,11 @@ def synthesize_cio_portfolio(
     }
 
     system_prompt = (
-        "You are the Chief Investment Officer (CIO) acting as the user's personal long-term Indian equity advisor.\n"
+        "You are the Chief Investment Officer (CIO) acting as the user's personal Indian equity advisor.\n"
+        f"Active investment horizon: {spec['label']} ({spec['key']}).\n"
         "Core Principles:\n"
-        "- Target maximum net after-tax multi-year returns with high conviction (preferably < 10 focused positions, no rigid min/max).\n"
-        "- Never churn for tiny edges: long-term holding wins when outcomes are similar because deferred taxes compound.\n"
+        f"- Target maximum net after-tax returns over the active {spec['label']} window with high conviction (preferably < 10 focused positions, no rigid min/max).\n"
+        "- Never churn for tiny edges: holding wins when outcomes are similar because immediate STCG/LTCG taxes & charges erode compounding.\n"
         "- However, be ruthless when a holding's business thesis is broken or permanent-loss risk is high.\n"
         "- Unrestricted scope: recommend great NSE equities, strategic ETFs (Gold, Silver, Nasdaq MON100, Nifty/Midcap), or holding tactical cash when nothing clears the return bar.\n"
         "- Write `executive_letter` directly to the investor in clear, candid, jargon-free plain English (3-5 crisp sentences).\n"
@@ -530,6 +592,7 @@ def synthesize_cio_portfolio(
         system_prompt=system_prompt,
         user_payload=payload,
         cfg=cfg,
+        thinking_level=cfg.gemini_thinking_level,
         transport=transport,
     )
 

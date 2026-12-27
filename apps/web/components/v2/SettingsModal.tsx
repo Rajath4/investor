@@ -1,8 +1,19 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, KeyRound, Settings, Sliders, Sparkles, X } from "lucide-react";
-import type { OverviewPayload } from "../../lib/v2-types";
+import type { HorizonWindow, OverviewPayload, ThinkingLevel } from "../../lib/v2-types";
 import { v2Request } from "../../lib/v2-api";
+import {
+  GeminiModelOptGroups,
+  THINKING_LEVEL_OPTIONS,
+} from "./GeminiModelOptions";
+
+const HORIZON_OPTIONS: { id: HorizonWindow; label: string; taxHint: string }[] = [
+  { id: "3M", label: "3 Months", taxHint: "STCG exit tax" },
+  { id: "6M", label: "6 Months", taxHint: "STCG exit tax" },
+  { id: "1Y", label: "1 Year", taxHint: "LTCG at 1Y+" },
+  { id: "3Y", label: "3 Years", taxHint: "LTCG exit tax" },
+];
 
 export function SettingsModal({
   open,
@@ -28,6 +39,9 @@ export function SettingsModal({
   );
   const [desktopNotif, setDesktopNotif] = useState(s.desktop_notifications);
 
+  const [horizon, setHorizon] = useState<HorizonWindow>(
+    s.investment_horizon || "3Y",
+  );
   const [focusStocks, setFocusStocks] = useState(s.preferred_focus_stocks);
   const [hurdlePct, setHurdlePct] = useState(
     Number((s.long_term_hurdle_cagr * 100).toFixed(1)),
@@ -43,15 +57,39 @@ export function SettingsModal({
 
   const [fastModel, setFastModel] = useState(s.gemini_fast_model);
   const [deepModel, setDeepModel] = useState(s.gemini_deep_model);
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(
+    s.gemini_thinking_level || "off",
+  );
   const [budgetUsd, setBudgetUsd] = useState(s.monthly_ai_budget_usd);
 
   const [geminiKey, setGeminiKey] = useState("");
   const [growwApiKey, setGrowwApiKey] = useState("");
   const [growwApiSecret, setGrowwApiSecret] = useState("");
   const [growwDailyToken, setGrowwDailyToken] = useState("");
+  const [showTokenOverride, setShowTokenOverride] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setCadence(s.schedule_cadence);
+    setAutoRunOnOpen(s.auto_run_due_on_open);
+    setAutoSyncBeforeReview(s.auto_sync_before_review);
+    setDesktopNotif(s.desktop_notifications);
+    setHorizon(s.investment_horizon || "3Y");
+    setFocusStocks(s.preferred_focus_stocks);
+    setHurdlePct(Number((s.long_term_hurdle_cagr * 100).toFixed(1)));
+    setMinDeployPct(Number((s.min_deploy_expected_cagr * 100).toFixed(1)));
+    setMaxBuyPct(Number((s.max_initial_buy_weight * 100).toFixed(0)));
+    setCliffDays(s.ltcg_cliff_guard_days);
+    setAllowEtfs(s.allow_etfs_and_cash);
+    setFastModel(s.gemini_fast_model);
+    setDeepModel(s.gemini_deep_model);
+    setThinkingLevel(s.gemini_thinking_level || "off");
+    setBudgetUsd(s.monthly_ai_budget_usd);
+    setMsg("");
+  }, [open, s]);
 
   if (!open) return null;
 
@@ -74,6 +112,7 @@ export function SettingsModal({
           auto_run_due_on_open: autoRunOnOpen,
           auto_sync_before_review: autoSyncBeforeReview,
           desktop_notifications: desktopNotif,
+          investment_horizon: horizon,
           preferred_focus_stocks: Number(focusStocks),
           long_term_hurdle_cagr: Number(hurdlePct) / 100,
           min_deploy_expected_cagr: Number(minDeployPct) / 100,
@@ -82,6 +121,7 @@ export function SettingsModal({
           allow_etfs_and_cash: allowEtfs,
           gemini_fast_model: fastModel,
           gemini_deep_model: deepModel,
+          gemini_thinking_level: thinkingLevel,
           monthly_ai_budget_usd: Number(budgetUsd),
           gemini_api_key: geminiKey.trim() || undefined,
           groww_api_key: growwApiKey.trim() || undefined,
@@ -200,13 +240,23 @@ export function SettingsModal({
                     }
                     className="rounded-lg border border-[#d4ddd1] bg-white px-3 py-2"
                   />
-                  <input
-                    type="password"
-                    value={growwDailyToken}
-                    onChange={(e) => setGrowwDailyToken(e.target.value)}
-                    placeholder="Optional: Paste today's GROWW_ACCESS_TOKEN override"
-                    className="rounded-lg border border-[#d4ddd1] bg-white px-3 py-2 sm:col-span-2"
-                  />
+                  {creds.groww_api_keys_configured && !showTokenOverride ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowTokenOverride(true)}
+                      className="text-left text-[11px] font-medium text-[#233f32] underline sm:col-span-2"
+                    >
+                      Use 1-day token override
+                    </button>
+                  ) : (
+                    <input
+                      type="password"
+                      value={growwDailyToken}
+                      onChange={(e) => setGrowwDailyToken(e.target.value)}
+                      placeholder="Optional: Paste today's GROWW_ACCESS_TOKEN override"
+                      className="rounded-lg border border-[#d4ddd1] bg-white px-3 py-2 sm:col-span-2"
+                    />
+                  )}
                 </div>
               </div>
 
@@ -214,7 +264,7 @@ export function SettingsModal({
               <div className="rounded-xl border border-[#e2e7df] bg-[#fafbf8] p-4">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1c2e24]">
-                    <Sparkles size={15} /> Gemini Low-Cost Family Brain
+                    <Sparkles size={15} /> Gemini AI Brain & Thinking Mode
                   </span>
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -239,7 +289,11 @@ export function SettingsModal({
                   className="mb-3 w-full rounded-lg border border-[#d4ddd1] bg-white px-3 py-2"
                 />
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <p className="mb-3 text-[11px] text-[#657369]">
+                  Keep a low-cost Flash Lite model as your default for daily use, or switch to Pro / Gemini 4 with High Thinking when you want deeper verification. You can also override the model per query in Ask Advisor or Stock Details.
+                </p>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <label className="font-medium text-[#435349]">
                     Stock Committee Model
                     <select
@@ -247,9 +301,7 @@ export function SettingsModal({
                       onChange={(e) => setFastModel(e.target.value)}
                       className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
                     >
-                      <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Fast & Low-Cost)</option>
-                      <option value="gemini-flash-lite-latest">gemini-flash-lite-latest</option>
-                      <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                      <GeminiModelOptGroups models={overview.gemini_models} />
                     </select>
                   </label>
 
@@ -260,9 +312,24 @@ export function SettingsModal({
                       onChange={(e) => setDeepModel(e.target.value)}
                       className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
                     >
-                      <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Fast & Low-Cost)</option>
-                      <option value="gemini-flash-lite-latest">gemini-flash-lite-latest</option>
-                      <option value="gemini-pro-latest">gemini-pro-latest (Deepest Reasoning)</option>
+                      <GeminiModelOptGroups models={overview.gemini_models} />
+                    </select>
+                  </label>
+
+                  <label className="font-medium text-[#435349]">
+                    Deep Thinking Level
+                    <select
+                      value={thinkingLevel}
+                      onChange={(e) =>
+                        setThinkingLevel(e.target.value as ThinkingLevel)
+                      }
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
+                    >
+                      {THINKING_LEVEL_OPTIONS.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
                     </select>
                   </label>
 
@@ -351,12 +418,44 @@ export function SettingsModal({
             <div className="space-y-4">
               <div className="rounded-xl border border-[#e2e7df] bg-[#fafbf8] p-4">
                 <div className="mb-3 flex items-center gap-1.5 text-sm font-semibold text-[#1c2e24]">
-                  <Sliders size={15} /> High-Return, Anti-Churn Philosophy
+                  <Sliders size={15} /> Calculation Window & Rules
+                </div>
+
+                <div className="mb-4 rounded-xl border border-[#d4ddd1] bg-white p-3.5">
+                  <div className="mb-1 text-xs font-bold text-[#1c2e24]">
+                    Active Calculation Window
+                  </div>
+                  <p className="mb-2.5 text-[11px] text-[#657369]">
+                    Sets the window used for Review switch math, exit STCG/LTCG tax rules (STCG for 3M/6M, LTCG for 1Y/3Y), Holdings outlook column, and Market Finder default.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {HORIZON_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setHorizon(opt.id)}
+                        className={`rounded-xl border px-3 py-2 text-center transition ${
+                          horizon === opt.id
+                            ? "border-[#233f32] bg-[#233f32] text-white"
+                            : "border-[#d4ddd1] bg-[#fafbf8] text-[#354b3e] hover:border-[#233f32]/40"
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{opt.label}</div>
+                        <div
+                          className={`text-[10px] ${
+                            horizon === opt.id ? "text-emerald-200" : "text-[#657369]"
+                          }`}
+                        >
+                          {opt.taxHint}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                   <label className="font-medium text-[#435349]">
-                    Preferred Focused Stock Count (Soft guide, no hard min/max)
+                    Focused Stock Target
                     <input
                       type="number"
                       min={1}
@@ -368,7 +467,7 @@ export function SettingsModal({
                   </label>
 
                   <label className="font-medium text-[#435349]">
-                    Long-Term Switch Hurdle (+%/yr after-tax edge required)
+                    Switch Hurdle (+%/yr after-tax)
                     <input
                       type="number"
                       min={0}
@@ -381,7 +480,7 @@ export function SettingsModal({
                   </label>
 
                   <label className="font-medium text-[#435349]">
-                    Minimum Expected 3Y CAGR to Deploy Cash (%)
+                    Min Return to Deploy Cash (%/yr)
                     <input
                       type="number"
                       min={5}
@@ -394,7 +493,7 @@ export function SettingsModal({
                   </label>
 
                   <label className="font-medium text-[#435349]">
-                    Max Initial Buy Size (% of portfolio)
+                    Max Buy Position Size (%)
                     <input
                       type="number"
                       min={5}
@@ -407,7 +506,7 @@ export function SettingsModal({
                   </label>
 
                   <label className="font-medium text-[#435349]">
-                    LTCG Cliff Protection Window (Days before 365d)
+                    LTCG Wait Guard (Days)
                     <input
                       type="number"
                       min={0}

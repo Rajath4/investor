@@ -13,12 +13,11 @@ import {
   PieChart,
   RefreshCw,
   Settings,
-  ShieldCheck,
   Sparkles,
   TrendingUp,
   X,
 } from "lucide-react";
-import type { OverviewPayload, RichHolding } from "../lib/v2-types";
+import type { HorizonWindow, OverviewPayload, RichHolding } from "../lib/v2-types";
 import {
   formatINR,
   formatPct,
@@ -30,18 +29,25 @@ import {
 } from "../lib/v2-api";
 import { ActionCard } from "../components/v2/ActionCard";
 import { StockDossierDrawer } from "../components/v2/StockDossierDrawer";
-import { MarketRadarView } from "../components/v2/MarketRadarView";
+import { MarketFinderView } from "../components/v2/MarketFinderView";
 import { AdvisorHistoryView } from "../components/v2/AdvisorHistoryView";
 import { WealthTaxView } from "../components/v2/WealthTaxView";
 import { SettingsModal } from "../components/v2/SettingsModal";
 
-type WorkspaceTab = "desk" | "radar" | "advisor" | "wealth";
+type WorkspaceTab = "desk" | "finder" | "advisor" | "wealth";
+
+const HORIZON_NAMES: Record<HorizonWindow, string> = {
+  "3M": "3 Months",
+  "6M": "6 Months",
+  "1Y": "1 Year",
+  "3Y": "3 Years",
+};
 
 const WORKSPACES: { id: WorkspaceTab; label: string; icon: any }[] = [
-  { id: "desk", label: "Portfolio & Advice", icon: LayoutDashboard },
-  { id: "radar", label: "Explore Market", icon: Compass },
+  { id: "desk", label: "Portfolio", icon: LayoutDashboard },
+  { id: "finder", label: "Market Finder", icon: Compass },
   { id: "advisor", label: "Ask Advisor", icon: MessageSquare },
-  { id: "wealth", label: "Tax & Returns", icon: PieChart },
+  { id: "wealth", label: "Tax & CSV", icon: PieChart },
 ];
 
 export default function PersonalAdvisorApp() {
@@ -51,6 +57,7 @@ export default function PersonalAdvisorApp() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busyAction, setBusyAction] = useState(false);
+  const [updatingHorizon, setUpdatingHorizon] = useState(false);
   const [showInactiveDemat, setShowInactiveDemat] = useState(false);
   const [holdingFilter, setHoldingFilter] = useState<"all" | "attention" | "strong">(
     "all",
@@ -95,7 +102,7 @@ export default function PersonalAdvisorApp() {
       active: true,
       label: "Groww Sync",
       progress: 8,
-      message: "Connecting to Groww & refreshing live market prices...",
+      message: "Connecting to Groww & refreshing live prices...",
       steps: [],
     });
     try {
@@ -108,7 +115,7 @@ export default function PersonalAdvisorApp() {
       const verified = res?.verified_actions?.length || 0;
       setNotice(
         verified > 0
-          ? `Synced with Groww — automatically verified ${verified} executed trade(s)!`
+          ? `Synced with Groww — verified ${verified} executed trade(s).`
           : `Groww synced: ${res?.holdings_count ?? 0} active stock(s), ${formatINR(res?.cash)} cash.`,
       );
     } catch (e: any) {
@@ -124,9 +131,9 @@ export default function PersonalAdvisorApp() {
       setNotice("");
       setLiveJob({
         active: true,
-        label: "AI Portfolio Review",
+        label: "Portfolio Review",
         progress: 6,
-        message: "Scanning Indian stocks & ETFs and consulting Gemini Committee...",
+        message: "Scanning your holdings & top Indian stocks...",
         steps: [],
       });
       try {
@@ -143,8 +150,8 @@ export default function PersonalAdvisorApp() {
         setTab("desk");
         setNotice(
           res?.actions_count > 0
-            ? `Review complete: ${res.actions_count} recommendation(s) ready (Gemini cost: ₹${Number(res.cost_inr || 0).toFixed(2)}).`
-            : `Review complete: Hold All Positions — zero churn needed (Gemini cost: ₹${Number(res?.cost_inr || 0).toFixed(2)}).`,
+            ? `Review complete: ${res.actions_count} recommendation(s) ready.`
+            : "Review complete: Hold all positions — no changes needed.",
         );
       } catch (e: any) {
         setError(e.message || "Portfolio review failed");
@@ -182,7 +189,7 @@ export default function PersonalAdvisorApp() {
       await loadOverview();
       if (status === "executed") {
         setNotice(
-          "Marked done! After executing the order in Groww, click 'Sync Groww' to auto-confirm your exact fill.",
+          "Marked done! After placing the order in Groww, click Sync Groww to verify your fill.",
         );
       }
     } catch (e: any) {
@@ -192,13 +199,29 @@ export default function PersonalAdvisorApp() {
     }
   };
 
+  const handleHorizonChange = async (nextHorizon: HorizonWindow) => {
+    setUpdatingHorizon(true);
+    setError("");
+    try {
+      await v2Request("settings", {
+        method: "PUT",
+        body: { investment_horizon: nextHorizon },
+      });
+      await loadOverview();
+    } catch (e: any) {
+      setError(e.message || "Could not update calculation window");
+    } finally {
+      setUpdatingHorizon(false);
+    }
+  };
+
   if (loading && !overview) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
         <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-6 py-4 shadow-sm">
           <RefreshCw size={18} className="animate-spin text-emerald-600" />
           <span className="text-sm font-semibold text-slate-800">
-            Loading your Personal Investment Advisor...
+            Loading your portfolio...
           </span>
         </div>
       </div>
@@ -233,6 +256,7 @@ export default function PersonalAdvisorApp() {
 
   const p = overview.portfolio;
   const rev = overview.active_review;
+  const activeHorizon: HorizonWindow = overview.settings.investment_horizon || "3Y";
   const holdings = p.holdings;
   const inactiveDemat = overview.last_sync.inactive_demat_holdings || [];
   const filteredHoldings = holdings.filter((h) => {
@@ -256,10 +280,9 @@ export default function PersonalAdvisorApp() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* ==================== TOP COMMAND HEADER ==================== */}
+      {/* CLEAN SINGLE-ROW HEADER */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1320px] items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          {/* Brand + Horizontal Navigation */}
           <div className="flex items-center gap-6">
             <button
               type="button"
@@ -269,17 +292,15 @@ export default function PersonalAdvisorApp() {
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-emerald-400 shadow-xs">
                 <TrendingUp size={18} strokeWidth={2.5} />
               </div>
-              <div>
-                <div className="text-base font-extrabold tracking-tight text-slate-900">
-                  Maximum<span className="text-emerald-600">Delta</span>
-                </div>
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  AI Investment Advisor
-                </div>
-              </div>
+              <span className="text-base font-extrabold tracking-tight text-slate-900">
+                Maximum<span className="text-emerald-600">Delta</span>
+              </span>
             </button>
 
-            <div className="hidden items-center gap-1 rounded-xl bg-slate-100 p-1 lg:flex">
+            <nav
+              aria-label="Workspaces"
+              className="hidden items-center gap-1 rounded-xl bg-slate-100 p-1 lg:flex"
+            >
               {WORKSPACES.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -295,16 +316,13 @@ export default function PersonalAdvisorApp() {
                   {label}
                 </button>
               ))}
-            </div>
+            </nav>
           </div>
 
-          {/* Core Action Loop: Status + Sync Groww + Review Portfolio + Settings */}
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 sm:inline-flex"
-              title="Change auto-review schedule or connections"
+          <div className="flex items-center gap-2">
+            <label
+              className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 sm:inline-flex"
+              title="Active calculation window (updates actions, taxes, outlooks & Market Finder instantly)"
             >
               <span
                 className={`h-2 w-2 rounded-full ${
@@ -314,8 +332,29 @@ export default function PersonalAdvisorApp() {
                 }`}
               />
               <CalendarClock size={13} className="text-slate-400" />
-              <span className="capitalize">{overview.schedule.cadence}</span>
-            </button>
+              <select
+                aria-label="Calculation Window"
+                value={activeHorizon}
+                disabled={updatingHorizon}
+                onChange={(e) =>
+                  handleHorizonChange(e.target.value as HorizonWindow)
+                }
+                className="cursor-pointer bg-transparent text-xs font-bold text-slate-900 focus:outline-none disabled:opacity-60"
+              >
+                <option value="3M">3M</option>
+                <option value="6M">6M</option>
+                <option value="1Y">1Y</option>
+                <option value="3Y">3Y</option>
+              </select>
+              <span className="text-slate-300">·</span>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="capitalize text-slate-600 hover:text-slate-900"
+              >
+                {overview.schedule.cadence}
+              </button>
+            </label>
 
             <button
               type="button"
@@ -341,7 +380,7 @@ export default function PersonalAdvisorApp() {
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-700"
             >
               <Sparkles size={14} />
-              Review Portfolio
+              Review
             </button>
 
             <button
@@ -375,14 +414,13 @@ export default function PersonalAdvisorApp() {
         </div>
       </header>
 
-      {/* ==================== MAIN CONTENT ==================== */}
       <main className="mx-auto max-w-[1320px] space-y-6 px-4 py-6 sm:px-6">
-        {/* LIVE STREAMING PROGRESS PANEL */}
+        {/* LIVE STREAMING PROGRESS */}
         {liveJob.active && (
-          <div className="rounded-2xl border border-emerald-300 bg-white p-5 shadow-sm">
-            <div className="mb-2.5 flex items-center justify-between">
+          <div className="rounded-2xl border border-emerald-300 bg-white p-4 shadow-sm">
+            <div className="mb-2 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <RefreshCw size={16} className="animate-spin text-emerald-600" />
+                <RefreshCw size={15} className="animate-spin text-emerald-600" />
                 <span className="text-sm font-bold text-slate-900">
                   {liveJob.message}
                 </span>
@@ -397,22 +435,9 @@ export default function PersonalAdvisorApp() {
                 style={{ width: `${Math.max(8, liveJob.progress)}%` }}
               />
             </div>
-            {liveJob.steps.length > 1 && (
-              <div className="mt-3 flex flex-wrap gap-2">
-                {liveJob.steps.slice(-3).map((st, idx) => (
-                  <span
-                    key={idx}
-                    className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs text-slate-600"
-                  >
-                    {st.message}
-                  </span>
-                ))}
-              </div>
-            )}
           </div>
         )}
 
-        {/* TOAST ALERTS */}
         {error && (
           <div
             role="alert"
@@ -437,20 +462,20 @@ export default function PersonalAdvisorApp() {
           </div>
         )}
 
-        {/* ==================== TAB 1: PORTFOLIO & ADVICE ==================== */}
+        {/* ==================== TAB 1: PORTFOLIO ==================== */}
         {tab === "desk" && (
           <div className="space-y-6">
-            {/* 4-STAT EXECUTIVE SCOREBOARD */}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 tabular-nums">
+            {/* 3 CRISP, HIGH-VALUE KPI CARDS */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 tabular-nums">
               <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
                 <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Portfolio Market Value
+                  Portfolio Value
                 </div>
                 <div className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900">
                   {p.initialized ? formatINR(p.capital) : "₹0"}
                 </div>
                 <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
-                  <span>Cost: {formatINR(p.net_contributions - p.cash)}</span>
+                  <span>Cost: {formatINR(Math.max(0, p.net_contributions - p.cash))}</span>
                   <span>
                     Synced {formatRelativeTime(overview.last_sync.synced_at)}
                   </span>
@@ -459,7 +484,7 @@ export default function PersonalAdvisorApp() {
 
               <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
                 <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Unrealized & Total P&L
+                  Total Return (P&L)
                 </div>
                 <div
                   className={`mt-2 text-2xl font-extrabold tracking-tight ${
@@ -476,117 +501,99 @@ export default function PersonalAdvisorApp() {
                   <span>
                     Return: {pnlPct != null ? formatPct(pnlPct, true) : "—"}
                   </span>
-                  <span>XIRR: {formatPct(overview.performance?.xirr, true)}</span>
+                  {overview.performance?.xirr != null && (
+                    <span>XIRR: {formatPct(overview.performance.xirr, true)}</span>
+                  )}
                 </div>
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Available Groww Cash
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Groww Cash
+                  </span>
+                  {rev && rev.churn_and_tax_saved_inr > 0 && (
+                    <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                      {formatINR(rev.churn_and_tax_saved_inr)} tax saved
+                    </span>
+                  )}
                 </div>
                 <div className="mt-2 text-2xl font-extrabold tracking-tight text-slate-900">
                   {p.initialized ? formatINR(p.cash) : "₹0"}
                 </div>
                 <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
                   <span>{p.holdings_count} active stock(s)</span>
-                  <span>Target &lt;{overview.settings.preferred_focus_stocks + 2} high-conviction</span>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Churn & Tax Protected
-                </div>
-                <div className="mt-2 text-2xl font-extrabold tracking-tight text-emerald-600">
-                  {rev ? formatINR(rev.churn_and_tax_saved_inr) : "₹0"}
-                </div>
-                <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
-                  <span>
-                    +{formatPct(overview.settings.long_term_hurdle_cagr)}/yr switch hurdle
-                  </span>
-                  <span>
-                    AI: ₹{overview.ai_budget.monthly_spent_inr.toFixed(2)}/mo
-                  </span>
+                  <span>Focus &lt;{overview.settings.preferred_focus_stocks + 2}</span>
                 </div>
               </div>
             </div>
 
-            {/* UNIFIED ADVISOR VERDICT & ACTION PLAN CARD (ZERO REDUNDANCY!) */}
+            {/* UNIFIED ADVISOR VERDICT */}
             <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
               {!p.initialized ? (
-                /* STATE A: BRAND NEW / EMPTY — ONE CLEAR STEP */
                 <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
                   <div>
-                    <span className="rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700">
-                      Step 1 of 2 · Connect Portfolio
-                    </span>
-                    <h2 className="mt-2 text-xl font-bold text-slate-900">
-                      Sync your Groww holdings to get personalized investment advice
+                    <h2 className="text-xl font-bold text-slate-900">
+                      Sync Groww to load your holdings and get advice
                     </h2>
                     <p className="mt-1 max-w-2xl text-sm text-slate-600">
-                      Pulls your live Groww stocks and cash balance in one click (read-only), fetches real-time Indian fundamentals & charts, and prepares your Gemini portfolio review.
+                      Read-only sync imports your live Groww stocks and cash in one click, then pulls real prices and fundamentals.
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={liveJob.active}
                     onClick={handleSyncGroww}
-                    className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white shadow-xs hover:bg-slate-800"
+                    className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white hover:bg-slate-800"
                   >
-                    <RefreshCw size={16} /> Sync Groww Now
+                    <RefreshCw size={16} /> Sync Groww
                   </button>
                 </div>
               ) : !rev ? (
-                /* STATE B: SYNCED, READY FOR FIRST REVIEW */
                 <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
                   <div>
-                    <span className="rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700">
-                      Portfolio Synced · Ready for AI Review
-                    </span>
-                    <h2 className="mt-2 text-xl font-bold text-slate-900">
-                      Run your AI Portfolio Review across {p.holdings_count} holding(s) & 55+ market leaders
+                    <h2 className="text-xl font-bold text-slate-900">
+                      Run a review on your {p.holdings_count} holding(s)
                     </h2>
                     <p className="mt-1 max-w-2xl text-sm text-slate-600">
-                      Evaluates every stock you own on business quality, Reverse-DCF valuation, forensic risk, and tests whether any top Indian stock or ETF beats holding after exact STCG/LTCG taxes and Groww charges.
+                      Checks business quality, valuation, and whether any Indian stock or ETF beats holding after STCG/LTCG taxes and Groww charges.
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={liveJob.active}
                     onClick={() => handleRunReview(false, "manual")}
-                    className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-xs hover:bg-emerald-700"
+                    className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700"
                   >
-                    <Sparkles size={16} /> Run AI Review
+                    <Sparkles size={16} /> Run Review
                   </button>
                 </div>
               ) : (
-                /* STATE C: ACTIVE CIO REVIEW & ACTION CARDS */
                 <div>
-                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-5">
+                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
                     <div className="max-w-4xl">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-bold text-white">
                           <Sparkles size={12} className="text-emerald-400" />
                           Advisor Verdict
                         </span>
-                        <span className="rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800">
-                          {rev.cio?.market_posture || "High-Conviction Compounding"}
-                        </span>
                         <span className="text-xs text-slate-400">
-                          Reviewed {formatRelativeTime(rev.event_time)} · Gemini Cost ₹
-                          {Number(rev.ai_telemetry.review_cost_inr || 0).toFixed(2)}
+                          Reviewed {formatRelativeTime(rev.event_time)}
                         </span>
+                        {rev.horizon_key && (
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                            Window: {rev.horizon_key}
+                          </span>
+                        )}
                       </div>
-
-                      <h2 className="mt-3 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+                      <h2 className="mt-2.5 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
                         {rev.actions.length === 0
-                          ? "Hold All Positions — Patience Beats Churn Today"
+                          ? "Hold All Positions — No Trades Needed"
                           : rev.cio?.headline ||
-                            `${rev.actions.length} High-Conviction Portfolio Action(s)`}
+                            `${rev.actions.length} Action(s) Recommended`}
                       </h2>
-
                       {rev.cio?.executive_letter && (
-                        <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                        <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
                           {rev.cio.executive_letter}
                         </p>
                       )}
@@ -601,7 +608,7 @@ export default function PersonalAdvisorApp() {
                         }
                         className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
                       >
-                        <RefreshCw size={13} /> Scheduled Review Due — Refresh
+                        <RefreshCw size={13} /> Scheduled Review Due
                       </button>
                     )}
                   </div>
@@ -609,7 +616,7 @@ export default function PersonalAdvisorApp() {
                   {anyMarkedExecutedPendingVerify && (
                     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs">
                       <span className="font-semibold text-emerald-950">
-                        Placed your manual order(s) in the Groww app? Re-sync now to auto-verify fills and update your tax lots.
+                        Executed your order(s) in Groww? Re-sync to confirm fills and update tax lots.
                       </span>
                       <button
                         type="button"
@@ -617,7 +624,7 @@ export default function PersonalAdvisorApp() {
                         onClick={handleSyncGroww}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800"
                       >
-                        <RefreshCw size={13} /> Re-Sync Groww & Verify
+                        <RefreshCw size={13} /> Re-Sync Groww
                       </button>
                     </div>
                   )}
@@ -635,30 +642,26 @@ export default function PersonalAdvisorApp() {
                       ))}
                     </div>
                   ) : (
-                    <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
                       <div className="flex items-start gap-3">
                         <CheckCircle2
                           size={20}
                           className="mt-0.5 shrink-0 text-emerald-600"
                         />
                         <div className="text-sm text-slate-700">
-                          <strong className="text-slate-900">
-                            No buys or sells needed right now.
-                          </strong>{" "}
-                          No external stock or ETF beat your current holdings by your{" "}
+                          No external stock beat your holdings by your{" "}
                           <strong>
                             +{formatPct(overview.settings.long_term_hurdle_cagr)}/yr
                           </strong>{" "}
-                          after-tax compounding bar — saving{" "}
-                          <strong>{formatINR(rev.churn_and_tax_saved_inr)}</strong> in taxes and brokerage.
+                          after-tax bar.
                         </div>
                       </div>
                       <button
                         type="button"
-                        onClick={() => setTab("radar")}
+                        onClick={() => setTab("finder")}
                         className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
                       >
-                        Compare Stocks Manually <ArrowUpRight size={14} />
+                        Open Market Finder <ArrowUpRight size={14} />
                       </button>
                     </div>
                   )}
@@ -666,7 +669,7 @@ export default function PersonalAdvisorApp() {
               )}
             </section>
 
-            {/* ACTIVE HOLDINGS TABLE */}
+            {/* ACTIVE HOLDINGS TABLE WITH 1Y OUTLOOK */}
             <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -674,11 +677,11 @@ export default function PersonalAdvisorApp() {
                     Active Holdings ({holdings.length})
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Click any row to inspect full AI Bull vs. Bear analysis, Reverse-DCF valuation, and FIFO tax lots.
+                    Click any stock for its 1M / 3M / 6M / 1Y / 3Y Worst / Likely / Best return outlook and AI analysis.
                   </p>
                 </div>
 
-                {holdings.length > 1 && (
+                {holdings.length >= 5 && (
                   <div className="flex gap-1.5 rounded-xl bg-slate-100 p-1">
                     {(
                       [
@@ -720,150 +723,149 @@ export default function PersonalAdvisorApp() {
               </div>
 
               {holdings.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 py-12 text-center text-sm text-slate-500">
-                  No active tradable holdings yet. Click <strong>Sync Groww</strong> above to load your portfolio.
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 py-10 text-center text-sm text-slate-500">
+                  No active holdings yet. Click <strong>Sync Groww</strong> above to load your portfolio.
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs tabular-nums">
                     <thead>
                       <tr className="border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                        <th className="pb-3">Stock</th>
-                        <th className="pb-3">Qty & Avg Buy</th>
-                        <th className="pb-3">Live Price</th>
-                        <th className="pb-3">Market Value & Wt</th>
-                        <th className="pb-3">Net P&L</th>
-                        <th className="pb-3">Thesis & 3Y Outlook</th>
-                        <th className="pb-3">Tax Term</th>
-                        <th className="pb-3 text-right">Advisor Call</th>
+                        <th className="pb-3 pr-3">Stock</th>
+                        <th className="pb-3 pr-3">Shares & Avg</th>
+                        <th className="pb-3 pr-3">Live Price</th>
+                        <th className="pb-3 pr-3">Value</th>
+                        <th className="pb-3 pr-3">P&L</th>
+                        <th className="pb-3 pr-3">{activeHorizon} Outlook (Worst / Likely / Best)</th>
+                        <th className="pb-3 pr-3">Tax Status</th>
+                        <th className="pb-3 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredHoldings.map((h: RichHolding) => (
-                        <tr
-                          key={h.symbol}
-                          onClick={() => setActiveDossierSymbol(h.symbol)}
-                          className="group cursor-pointer transition hover:bg-slate-50"
-                        >
-                          <td className="py-4 pr-4">
-                            <div className="text-sm font-bold text-slate-900 group-hover:text-emerald-700">
-                              {h.trading_symbol}
-                            </div>
-                            <div className="max-w-[220px] truncate text-xs text-slate-500">
-                              {h.company_name}
-                            </div>
-                          </td>
-
-                          <td className="py-4 pr-4">
-                            <div className="font-semibold text-slate-800">
-                              {h.quantity} shares
-                            </div>
-                            <div className="text-xs text-slate-500">
-                              Avg {formatINR(h.average_price)}
-                            </div>
-                          </td>
-
-                          <td className="py-4 pr-4 text-sm font-bold text-slate-900">
-                            {formatINR(h.current_price)}
-                          </td>
-
-                          <td className="py-4 pr-4">
-                            <div className="text-sm font-bold text-slate-900">
-                              {formatINR(h.market_value)}
-                            </div>
-                            <div className="mt-1 flex items-center gap-2">
-                              <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-100">
-                                <div
-                                  className="h-full rounded-full bg-slate-700"
-                                  style={{
-                                    width: `${Math.min(100, h.weight * 100)}%`,
-                                  }}
-                                />
+                      {filteredHoldings.map((h: RichHolding) => {
+                        const activeRow =
+                          h.outlook?.rows?.find((r) => r.key === activeHorizon) ||
+                          h.outlook?.rows?.find((r) => r.key === "1Y");
+                        return (
+                          <tr
+                            key={h.symbol}
+                            onClick={() => setActiveDossierSymbol(h.symbol)}
+                            className="group cursor-pointer transition hover:bg-slate-50"
+                          >
+                            <td className="py-4 pr-3">
+                              <div className="text-sm font-bold text-slate-900 group-hover:text-emerald-700">
+                                {h.trading_symbol}
                               </div>
-                              <span className="text-xs text-slate-500">
+                              <div className="max-w-[200px] truncate text-xs text-slate-500">
+                                {h.company_name}
+                              </div>
+                            </td>
+
+                            <td className="py-4 pr-3">
+                              <div className="font-semibold text-slate-800">
+                                {h.quantity} sh
+                              </div>
+                              <div className="text-xs text-slate-500">
+                                Avg {formatINR(h.average_price)}
+                              </div>
+                            </td>
+
+                            <td className="py-4 pr-3 text-sm font-bold text-slate-900">
+                              {formatINR(h.current_price)}
+                            </td>
+
+                            <td className="py-4 pr-3">
+                              <div className="text-sm font-bold text-slate-900">
+                                {formatINR(h.market_value)}
+                              </div>
+                              <div className="text-xs text-slate-500">
                                 {formatPct(h.weight)}
-                              </span>
-                            </div>
-                          </td>
+                              </div>
+                            </td>
 
-                          <td className="py-4 pr-4">
-                            <div
-                              className={`text-sm font-bold ${
-                                h.unrealized_pnl >= 0
-                                  ? "text-emerald-600"
-                                  : "text-rose-600"
-                              }`}
-                            >
-                              {formatSignedINR(h.unrealized_pnl)}
-                            </div>
-                            <div
-                              className={`text-xs font-semibold ${
-                                h.unrealized_pnl_pct >= 0
-                                  ? "text-emerald-600"
-                                  : "text-rose-600"
-                              }`}
-                            >
-                              {formatPct(h.unrealized_pnl_pct, true)}
-                            </div>
-                          </td>
-
-                          <td className="py-4 pr-4">
-                            <div className="flex items-center gap-1.5">
-                              <span
-                                className={`rounded-md px-2 py-0.5 text-[11px] font-bold uppercase ${
-                                  h.thesis_status === "strong"
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : h.thesis_status === "broken"
-                                      ? "bg-rose-100 text-rose-800"
-                                      : "bg-amber-100 text-amber-800"
+                            <td className="py-4 pr-3">
+                              <div
+                                className={`text-sm font-bold ${
+                                  h.unrealized_pnl >= 0
+                                    ? "text-emerald-600"
+                                    : "text-rose-600"
                                 }`}
                               >
-                                {h.thesis_status} · {h.conviction}/10
-                              </span>
-                              <span className="text-xs font-bold text-slate-700">
-                                {formatPct(h.expected_3y_cagr)}/yr
-                              </span>
-                            </div>
-                            <div className="mt-1 max-w-[230px] truncate text-xs text-slate-500">
-                              {h.one_line_verdict}
-                            </div>
-                          </td>
+                                {formatSignedINR(h.unrealized_pnl)}
+                              </div>
+                              <div
+                                className={`text-xs font-semibold ${
+                                  h.unrealized_pnl_pct >= 0
+                                    ? "text-emerald-600"
+                                    : "text-rose-600"
+                                }`}
+                              >
+                                {formatPct(h.unrealized_pnl_pct, true)}
+                              </div>
+                            </td>
 
-                          <td className="py-4 pr-4">
-                            <span
-                              className={`rounded-md px-2 py-1 text-xs font-semibold ${
-                                h.ltcg.badge.includes("100%")
-                                  ? "bg-emerald-50 text-emerald-700"
-                                  : "bg-slate-100 text-slate-700"
-                              }`}
-                            >
-                              {h.ltcg.badge}
-                            </span>
-                          </td>
+                            <td className="py-4 pr-3">
+                              {activeRow ? (
+                                <div className="flex items-center gap-2 text-xs font-semibold">
+                                  <span className="text-rose-600">
+                                    {formatPct(activeRow.bear, true, 0)}
+                                  </span>
+                                  <span className="text-slate-300">/</span>
+                                  <span className="font-bold text-slate-900">
+                                    {formatPct(activeRow.base, true, 0)}
+                                  </span>
+                                  <span className="text-slate-300">/</span>
+                                  <span className="text-emerald-700">
+                                    {formatPct(activeRow.bull, true, 0)}
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                              <div className="mt-0.5 text-[11px] text-slate-500">
+                                Thesis:{" "}
+                                <span className="capitalize font-medium">
+                                  {h.thesis_status}
+                                </span>{" "}
+                                · {h.conviction}/10
+                              </div>
+                            </td>
 
-                          <td className="py-4 text-right">
-                            <span
-                              className={`inline-block rounded-lg px-3 py-1 text-xs font-bold ${
-                                h.action_verdict === "HOLD"
-                                  ? "bg-slate-100 text-slate-800"
-                                  : h.action_verdict === "SELL"
-                                    ? "bg-rose-600 text-white"
-                                    : h.action_verdict === "SWITCH"
-                                      ? "bg-indigo-600 text-white"
-                                      : "bg-amber-100 text-amber-900"
-                              }`}
-                            >
-                              {h.action_verdict.replaceAll("_", " ")}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                            <td className="py-4 pr-3">
+                              <span
+                                className={`rounded-md px-2 py-1 text-xs font-semibold ${
+                                  h.ltcg.badge.includes("100%")
+                                    ? "bg-emerald-50 text-emerald-700"
+                                    : "bg-slate-100 text-slate-700"
+                                }`}
+                              >
+                                {h.ltcg.badge}
+                              </span>
+                            </td>
+
+                            <td className="py-4 text-right">
+                              <span
+                                className={`inline-block rounded-lg px-3 py-1 text-xs font-bold ${
+                                  h.action_verdict === "HOLD"
+                                    ? "bg-slate-100 text-slate-800"
+                                    : h.action_verdict === "SELL"
+                                      ? "bg-rose-600 text-white"
+                                      : h.action_verdict === "SWITCH"
+                                        ? "bg-indigo-600 text-white"
+                                        : "bg-amber-100 text-amber-900"
+                                }`}
+                              >
+                                {h.action_verdict.replaceAll("_", " ")}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               )}
 
-              {/* CLEAN COLLAPSIBLE FOOTNOTE FOR UNLISTED / UNTRADABLE DEMAT ISINS (e.g. INE216D01026) */}
               {inactiveDemat.length > 0 && (
                 <div className="mt-4 border-t border-slate-100 pt-3">
                   <button
@@ -880,7 +882,7 @@ export default function PersonalAdvisorApp() {
                     {formatINR(
                       inactiveDemat.reduce((a, b) => a + b.book_cost_inr, 0),
                     )}{" "}
-                    book cost — excluded from active trading)
+                    book cost)
                   </button>
                   {showInactiveDemat && (
                     <div className="mt-2 space-y-1.5 rounded-xl bg-slate-50 p-3 text-xs text-slate-600 tabular-nums">
@@ -903,9 +905,9 @@ export default function PersonalAdvisorApp() {
           </div>
         )}
 
-        {/* ==================== TAB 2: EXPLORE MARKET ==================== */}
-        {tab === "radar" && (
-          <MarketRadarView
+        {/* ==================== TAB 2: MARKET FINDER ==================== */}
+        {tab === "finder" && (
+          <MarketFinderView
             overview={overview}
             initialCompareChallenger={compareSeedSymbol}
             onInspectSymbol={setActiveDossierSymbol}
@@ -923,7 +925,7 @@ export default function PersonalAdvisorApp() {
           />
         )}
 
-        {/* ==================== TAB 4: TAX & RETURNS ==================== */}
+        {/* ==================== TAB 4: TAX & CSV ==================== */}
         {tab === "wealth" && (
           <WealthTaxView
             overview={overview}
@@ -933,32 +935,24 @@ export default function PersonalAdvisorApp() {
             }}
           />
         )}
-
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-4 pb-8 text-xs text-slate-400">
-          <span className="inline-flex items-center gap-1.5">
-            <ShieldCheck size={14} /> Local SQLite Storage · Read-Only Groww Sync · You Execute All Trades Manually
-          </span>
-          <span>
-            Gemini AI Usage: ₹{overview.ai_budget.monthly_spent_inr.toFixed(2)} / ₹
-            {overview.ai_budget.monthly_limit_inr.toFixed(0)} monthly cap
-          </span>
-        </footer>
       </main>
 
-      {/* ON-DEMAND FULL AI DOSSIER DRAWER */}
       <StockDossierDrawer
         symbol={activeDossierSymbol}
+        activeHorizon={activeHorizon}
+        geminiModels={overview.gemini_models}
+        defaultModel={overview.settings.gemini_fast_model}
+        defaultThinking={overview.settings.gemini_thinking_level || "off"}
         onClose={() => setActiveDossierSymbol(null)}
         onUpdated={() => {
           loadOverview();
         }}
         onCompareInRadar={(chalSym) => {
           setCompareSeedSymbol(chalSym);
-          setTab("radar");
+          setTab("finder");
         }}
       />
 
-      {/* SETTINGS & SCHEDULE MODAL */}
       <SettingsModal
         open={settingsOpen}
         overview={overview}

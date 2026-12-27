@@ -16,8 +16,11 @@ from .market_data import refresh_universe_data
 from .quant_brain import scan_universe
 from .outlook import build_outlook
 from .settings_store import (
+    GEMINI_MODEL_CATALOG,
+    THINKING_LEVELS,
     credentials_health,
     get_advisor_settings,
+    horizon_spec,
     schedule_status,
 )
 from .switch_engine import build_portfolio_action_plan
@@ -32,11 +35,21 @@ def run_full_advisor_review(
     refresh_market: bool = True,
     auto_sync_groww: bool = False,
     trigger: str = "manual",
+    model_override: str | None = None,
+    thinking_level_override: str | None = None,
     progress_cb=None,
     transport=None,
 ) -> dict:
     """Execute the complete v2 Investor Brain Review with transparent step-by-step callbacks."""
     cfg = get_advisor_settings(session)
+    if model_override or thinking_level_override:
+        patch_cfg = {}
+        if model_override:
+            patch_cfg["gemini_fast_model"] = model_override
+            patch_cfg["gemini_deep_model"] = model_override
+        if thinking_level_override:
+            patch_cfg["gemini_thinking_level"] = thinking_level_override
+        cfg = cfg.model_copy(update=patch_cfg)
     creds = credentials_health()
 
     # Optional pre-review Groww sync when enabled & credentials exist
@@ -176,8 +189,9 @@ def run_full_advisor_review(
     if cio_meta.get("status") == "complete":
         fresh_llm_calls += 1
 
+    spec = horizon_spec(cfg)
     if progress_cb:
-        progress_cb(90, "Running 3-Year After-Tax Switch Math & 60-Day LTCG Cliff Guard...")
+        progress_cb(90, f"Running {spec['title']} After-Tax Switch Math & LTCG Cliff Guard...")
     tax_sum = annual_summary(session)
     plan = build_portfolio_action_plan(
         portfolio_state=state,
@@ -191,6 +205,9 @@ def run_full_advisor_review(
     review_payload = {
         "trigger": trigger,
         "reviewed_at": stamp(),
+        "horizon_key": spec["key"],
+        "horizon_label": spec["label"],
+        "horizon_title": spec["title"],
         "portfolio_snapshot": {
             "capital": state["capital"],
             "cash": state["cash"],
@@ -419,28 +436,93 @@ def build_overview_payload(session) -> dict:
     for r in records(session, "advisor_action_response"):
         responses_by_action[r["key"]] = r["data"]
 
+    tax_sum = annual_summary(session)
     active_review_data = None
+    effective_rev = latest_rev
     if latest_rev:
-        enriched_actions = []
-        for act in latest_rev["data"].get("actions", []):
-            resp = responses_by_action.get(act["id"])
-            enriched_actions.append(
-                {
-                    **act,
-                    "user_response": resp or {"status": "pending"},
-                }
-            )
-        active_review_data = {
-            "id": latest_rev["id"],
-            "event_time": latest_rev["event_time"],
-            **latest_rev["data"],
-            "actions": enriched_actions,
+        rev_data = latest_rev["data"]
+        saved_hkey = rev_data.get("horizon_key", "3Y")
+        responses_by_key = {
+            (r.get("action_type"), r.get("symbol")): r
+            for r in responses_by_action.values()
+            if r.get("symbol")
         }
+        if saved_hkey != cfg.investment_horizon:
+            dossiers_map: dict[str, dict] = {}
+            for p in scanned:
+                psym = p["symbol"]
+                lt_rec = latest(session, "living_thesis", psym)
+                dossiers_map[psym] = (
+                    lt_rec["data"]
+                    if lt_rec
+                    else p.get("living_thesis")
+                    or {
+                        "symbol": psym,
+                        "thesis_status": "strong" if p["quant_score"] >= 70 else "watch",
+                        "conviction": round(min(9.0, max(4.0, p["quant_score"] / 11.0)), 1),
+                        "base_3y_cagr": p["base_3y_cagr"],
+                        "bear_3y_cagr": p["bear_3y_cagr"],
+                        "bull_3y_cagr": p["bull_3y_cagr"],
+                        "permanent_loss_risk": p["forensic"]["ruin_risk"],
+                        "one_line_verdict": "; ".join(p.get("reasons", [])[:2]),
+                    }
+                )
+            recomputed = build_portfolio_action_plan(
+                portfolio_state=state,
+                profiles_by_sym=profiles_by_sym,
+                dossiers=dossiers_map,
+                challengers=scanned,
+                tax_summary=tax_sum,
+                cfg=cfg,
+            )
+            enriched_actions = []
+            for act in recomputed.get("actions", []):
+                resp = responses_by_action.get(act["id"]) or responses_by_key.get(
+                    (act.get("action_type"), act.get("symbol"))
+                )
+                enriched_actions.append(
+                    {
+                        **act,
+                        "user_response": resp or {"status": "pending"},
+                    }
+                )
+            active_review_data = {
+                "id": latest_rev["id"],
+                "event_time": latest_rev["event_time"],
+                **rev_data,
+                "horizon_key": recomputed["horizon_key"],
+                "horizon_label": recomputed["horizon_label"],
+                "horizon_title": recomputed["horizon_title"],
+                "verdict_code": recomputed["verdict_code"],
+                "actions": enriched_actions,
+                "holding_verdicts": recomputed["holding_verdicts"],
+                "churn_and_tax_saved_inr": recomputed["churn_and_tax_saved_inr"],
+                "projected_position_count": recomputed["projected_position_count"],
+            }
+            effective_rev = {"data": active_review_data}
+        else:
+            enriched_actions = []
+            for act in rev_data.get("actions", []):
+                resp = responses_by_action.get(act["id"])
+                enriched_actions.append(
+                    {
+                        **act,
+                        "user_response": resp or {"status": "pending"},
+                    }
+                )
+            active_review_data = {
+                "id": latest_rev["id"],
+                "event_time": latest_rev["event_time"],
+                "horizon_key": rev_data.get("horizon_key", "3Y"),
+                "horizon_label": rev_data.get("horizon_label", "3 years"),
+                "horizon_title": rev_data.get("horizon_title", "3-Year"),
+                **rev_data,
+                "actions": enriched_actions,
+            }
 
     holdings_rich = enrich_holdings_with_intelligence(
-        session, state, profiles_by_sym, latest_rev
+        session, state, profiles_by_sym, effective_rev
     )
-    tax_sum = annual_summary(session)
     perf = calc_performance(session)
     sync_rec = latest(session, "broker_sync", "groww")
     spent_usd = monthly_ai_spend_usd(session)
@@ -507,6 +589,8 @@ def build_overview_payload(session) -> dict:
         "performance": perf,
         "schedule": sched,
         "settings": cfg.model_dump(),
+        "gemini_models": GEMINI_MODEL_CATALOG,
+        "thinking_levels": THINKING_LEVELS,
         "credentials": creds,
         "last_sync": {
             "synced_at": sync_rec["event_time"] if sync_rec else None,

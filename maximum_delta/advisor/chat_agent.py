@@ -14,7 +14,7 @@ from ..portfolio import portfolio
 from ..tax import annual_summary
 from .committee import call_gemini_json
 from .quant_brain import scan_universe
-from .settings_store import get_advisor_settings
+from .settings_store import get_advisor_settings, horizon_spec
 from .switch_engine import compare_hold_vs_switch
 
 
@@ -24,7 +24,14 @@ class AdvisorChatResponseSchema(BaseModel):
     follow_up_questions: list[str] = Field(default_factory=list)
 
 
-def ask_personal_advisor(session, question: str, transport=None) -> dict:
+def ask_personal_advisor(
+    session,
+    question: str,
+    *,
+    model_override: str | None = None,
+    thinking_level_override: str | None = None,
+    transport=None,
+) -> dict:
     """Answer any portfolio, tax, stock, ETF, or hold-vs-switch question with exact calculations."""
     cfg = get_advisor_settings(session)
     state = portfolio(session)
@@ -125,8 +132,11 @@ def ask_personal_advisor(session, question: str, transport=None) -> dict:
         for s in matched_symbols[:5]
     ]
 
+    spec = horizon_spec(cfg)
     context_payload = {
         "user_question": question,
+        "active_investment_horizon": spec["label"],
+        "active_investment_horizon_key": spec["key"],
         "portfolio_summary": {
             "capital_inr": state["capital"],
             "cash_inr": state["cash"],
@@ -181,7 +191,8 @@ def ask_personal_advisor(session, question: str, transport=None) -> dict:
 
     system_prompt = (
         "You are the user's personal high-conviction Indian equity investment advisor.\n"
-        "Mandate: Maximize long-term after-tax wealth (3+ year compounding), prefer < 10 focused positions, "
+        f"Active investment calculation window: {spec['label']} ({spec['key']}).\n"
+        f"Mandate: Maximize after-tax wealth over the user's chosen {spec['label']} window, prefer < 10 focused positions, "
         "avoid unnecessary churn and STCG tax leakage when holding gives comparable returns, and freely consider "
         "NSE equities, ETFs (Gold/Silver/Nasdaq/Index), or tactical cash.\n"
         "Always ground every rupee, tax figure, and CAGR in the supplied JSON facts & `exact_after_tax_simulations`. "
@@ -190,27 +201,34 @@ def ask_personal_advisor(session, question: str, transport=None) -> dict:
         + json.dumps(AdvisorChatResponseSchema.model_json_schema())
     )
 
+    chosen_model = model_override or cfg.gemini_fast_model
+    chosen_thinking = thinking_level_override or cfg.gemini_thinking_level
     raw_json, meta = call_gemini_json(
         session,
-        preferred_model=cfg.gemini_fast_model,
+        preferred_model=chosen_model,
         task_label="AdvisorChat",
         target_key="chat",
         system_prompt=system_prompt,
         user_payload=context_payload,
         cfg=cfg,
+        thinking_level=chosen_thinking,
         transport=transport,
     )
 
     if raw_json:
         try:
             parsed = AdvisorChatResponseSchema.model_validate(raw_json)
+            used_model = meta.get("model", chosen_model)
+            used_thinking = meta.get("thinking_level", chosen_thinking)
             out = {
                 "answer": parsed.answer_markdown,
                 "key_takeaways": parsed.key_takeaways,
                 "follow_up_questions": parsed.follow_up_questions,
                 "simulations": computed_simulations,
                 "matched_symbols": matched_symbols,
-                "mode": f"gemini ({meta.get('model', cfg.gemini_fast_model)})",
+                "model_used": used_model,
+                "thinking_level": used_thinking,
+                "mode": f"gemini ({used_model})",
                 "cost_inr": round(float(meta.get("cost_usd") or 0.0) * cfg.usd_to_inr, 3),
                 "timestamp": stamp(),
             }
@@ -223,10 +241,12 @@ def ask_personal_advisor(session, question: str, transport=None) -> dict:
     lines = []
     if computed_simulations:
         sim = computed_simulations[0]
+        h_title = sim.get("horizon_title", "3-Year")
+        h_key = sim.get("horizon_key", "3Y")
         lines.append(
-            f"**3-Year After-Tax Comparison ({sim['incumbent_symbol']} → {sim['challenger_symbol']}):** "
+            f"**{h_title} After-Tax Comparison ({sim['incumbent_symbol']} → {sim['challenger_symbol']}):** "
             f"Immediate friction is ₹{sim['total_friction_inr']:,.0f} (Tax ₹{sim['immediate_tax_inr']:,.0f} + Charges ₹{sim['sell_charges_inr'] + sim['buy_charges_inr']:,.0f}). "
-            f"Projected 3Y after-tax wealth: Hold = ₹{sim['terminal_hold_after_tax_inr']:,.0f} vs Switch = ₹{sim['terminal_switch_after_tax_inr']:,.0f} "
+            f"Projected {h_key} after-tax wealth: Hold = ₹{sim['terminal_hold_after_tax_inr']:,.0f} vs Switch = ₹{sim['terminal_switch_after_tax_inr']:,.0f} "
             f"({'Clears' if sim['clears_hurdle'] else 'Does NOT clear'} your long-term hurdle)."
         )
     elif matched_dossiers:

@@ -55,6 +55,8 @@ export function ActionCard({
 
   const respStatus = action.user_response?.status || "pending";
   const comp = action.comparison;
+  const hKey = action.horizon_key || comp?.horizon_key || "3Y";
+  const hTitle = action.horizon_title || comp?.horizon_title || "3-Year";
   const primarySymbol = action.buy_symbol || action.symbol;
 
   const pillMap: Record<string, { bg: string; label: string }> = {
@@ -137,7 +139,7 @@ export function ActionCard({
             </div>
           ) : (
             <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-bold text-emerald-800 tabular-nums">
-              3-Year Net After-Tax Edge: {formatSignedINR(action.net_3y_advantage_inr)}
+              {hTitle} Net After-Tax Edge: {formatSignedINR(action.net_3y_advantage_inr)}
             </div>
           )}
         </div>
@@ -243,14 +245,16 @@ export function ActionCard({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              {expanded ? "Hide 3Y Math" : "3Y Math & Charges"}
-            </button>
+            {comp && (
+              <button
+                type="button"
+                onClick={() => setExpanded((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                {expanded ? `Hide ${hKey} Math` : `${hKey} Math & Charges`}
+              </button>
+            )}
 
             <button
               type="button"
@@ -343,7 +347,7 @@ export function ActionCard({
         )}
       </div>
 
-      {/* LAYER 2: EXPANDABLE 3-YEAR AFTER-TAX WEALTH CHART & ITEMIZED FRICTION */}
+      {/* LAYER 2: EXPANDABLE AFTER-TAX WEALTH CHART & ITEMIZED FRICTION */}
       {expanded && comp && (
         <div className="border-t border-slate-200 bg-slate-50/90 p-5 sm:p-6">
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -364,6 +368,16 @@ export function ActionCard({
                     {formatINR(comp.immediate_tax_inr)}
                   </strong>
                 </div>
+                {comp.challenger_exit_tax_type && (
+                  <div className="flex justify-between py-1 border-b border-slate-100">
+                    <span className="text-slate-500">
+                      Exit Tax Assumption ({hKey})
+                    </span>
+                    <strong className="text-slate-900">
+                      {comp.challenger_exit_tax_type}
+                    </strong>
+                  </div>
+                )}
                 <div className="flex justify-between py-1 border-b border-slate-100">
                   <span className="text-slate-500">
                     Groww Brokerage + STT + DP (₹16.50) + GST + Slippage
@@ -373,14 +387,14 @@ export function ActionCard({
                   </strong>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-100">
-                  <span className="text-slate-500">Breakeven CAGR Needed to Tie Holding</span>
+                  <span className="text-slate-500">Breakeven Return Needed to Tie</span>
                   <strong className="text-slate-900">
                     {formatPct(comp.breakeven_cagr_required)} / yr
                   </strong>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-100">
                   <span className="text-slate-500">
-                    Expected 3Y CAGR ({comp.challenger_symbol.split(":").pop()} vs{" "}
+                    Expected Annualized Return ({comp.challenger_symbol.split(":").pop()} vs{" "}
                     {comp.incumbent_symbol.split(":").pop()})
                   </span>
                   <strong className="text-emerald-700">
@@ -390,7 +404,7 @@ export function ActionCard({
                 </div>
                 <div className="flex justify-between pt-1 text-sm">
                   <span className="font-semibold text-slate-700">
-                    Projected 3-Year After-Tax Gain
+                    Projected {hTitle} After-Tax Gain
                   </span>
                   <strong className="text-emerald-700">
                     {formatSignedINR(comp.net_3y_advantage_inr)}
@@ -402,7 +416,7 @@ export function ActionCard({
             {comp.wealth_curve?.length > 0 && (
               <div className="rounded-xl border border-slate-200 bg-white p-4">
                 <div className="mb-1 text-xs font-bold uppercase tracking-wider text-slate-500">
-                  3-Year Net After-Tax Wealth Projection
+                  {hTitle} Net After-Tax Wealth Projection
                 </div>
                 <p className="mb-3 text-xs text-slate-500">
                   Gray = Keep {comp.incumbent_symbol.split(":").pop()} · Green = Switch to{" "}
