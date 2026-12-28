@@ -44,7 +44,12 @@ def _compact_pick(p: dict) -> dict:
         "roce": p.get("roce"),
         "growth_yoy": p.get("growth_yoy"),
         "pe": p.get("pe") if p.get("pe") is not None else (p.get("reverse_dcf") or {}).get("pe"),
+        "peg": p.get("peg"),
+        "margin_delta_yoy": p.get("margin_delta_yoy"),
+        "inst_delta_qoq": p.get("inst_delta_qoq"),
         "valuation": (p.get("reverse_dcf") or {}).get("label"),
+        "technicals": p.get("technicals"),
+        "pillars": p.get("pillars"),
         "forensic_badge": (p.get("forensic") or {}).get("badge"),
         "forensic_score": (p.get("forensic") or {}).get("score"),
         "forensic_flags": (p.get("forensic") or {}).get("flags") or [],
@@ -117,8 +122,10 @@ def make_memo_fn(
             "trade deals/FTAs/tariffs, RBI interest rates, FII/DII flows) and extract 2-4 crisp `macro_tailwinds` bullets "
             "plus top 3-5 `beneficiary_sectors`.\n"
             f"2) Critically vet every stock/ETF in `focus_horizon_candidates` for the **{focus}** timeframe combining "
-            "fundamentals, valuation, technicals, AND company news (`recent_news`, `catalyst_tags`: order wins, contracts, "
-            "approvals, capex, regulatory/SEBI risks). Use `Top Buy` (max 1-2 highest risk-reward picks), `Strong Buy`, `Watch`, or `Avoid Trap`.\n"
+            "4 pillars: Technical & Trend (`stage`, `rsi14`, `macd_state`, `entry_timing`, `up_down_vol_ratio_20d`, `trailing_stop_atr`), "
+            "Fundamentals (`roce`, `growth_yoy`, `margin_delta_yoy`), Valuation (`pe`, `peg`, `valuation`), Smart Money (`inst_delta_qoq`, forensic hygiene), "
+            "AND company news (`recent_news`, `catalyst_tags`: order wins, contracts, approvals, capex, regulatory/SEBI risks). "
+            "Use `Top Buy` (max 1-2 highest risk-reward picks), `Strong Buy`, `Watch`, or `Avoid Trap`.\n"
             "3) For each vetted pick provide: `ai_thesis` (1 crisp sentence), `key_risk` (short phrase), and "
             "`news_catalyst` (1 short phrase from its `recent_news`/`catalyst_tags`, or 'No major fresh headline').\n"
             "4) Write a candid `swap_verdict` directly addressing `current_holdings` (whether to swap into a `Top Buy` or hold).\n"

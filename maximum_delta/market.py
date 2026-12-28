@@ -252,6 +252,26 @@ def features(rows):
         if out["return_60d"] is not None
         else None
     )
+    try:
+        from .advisor.technicals import compute_technical_profile
+
+        tech = compute_technical_profile(c, highs=h, lows=l, volumes=v)
+        for tk in (
+            "sma20",
+            "sma50",
+            "sma200",
+            "above_ma50",
+            "above_ma200",
+            "rsi14",
+            "macd_hist",
+            "up_down_vol_ratio_20d",
+            "bb_width_pct",
+            "dist_from_ma50_pct",
+            "technical_score",
+        ):
+            out[tk] = tech.get(tk)
+    except Exception:
+        pass
     return out
 
 

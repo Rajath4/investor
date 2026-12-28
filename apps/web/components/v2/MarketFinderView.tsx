@@ -1204,6 +1204,42 @@ export function MarketFinderView({
                             <span>Drop {(p.max_drawdown * 100).toFixed(0)}%</span>
                           )}
                         </div>
+                        {p.technicals?.stage_label && (
+                          <div className="mt-1 flex flex-wrap gap-1 text-[9px] font-bold">
+                            <span
+                              className={`rounded px-1.5 py-0.5 ${
+                                p.technicals.stage === "stage_2"
+                                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                  : p.technicals.stage === "stage_4"
+                                    ? "bg-rose-50 text-rose-700 border border-rose-200"
+                                    : "bg-slate-100 text-slate-600"
+                              }`}
+                            >
+                              {p.technicals.stage_label.replace(" / Accumulation", "").replace(" / Distribution", "")}
+                            </span>
+                            {p.technicals.rsi14 != null && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">
+                                RSI {p.technicals.rsi14.toFixed(0)}
+                              </span>
+                            )}
+                            {p.technicals.entry_timing && (
+                              <span
+                                className={`rounded px-1.5 py-0.5 ${
+                                  p.technicals.entry_timing.includes("Extended")
+                                    ? "bg-amber-50 text-amber-800 border border-amber-200"
+                                    : p.technicals.entry_timing.includes("Avoid")
+                                      ? "bg-rose-50 text-rose-700 border border-rose-200"
+                                      : "bg-indigo-50 text-indigo-700 border border-indigo-200"
+                                }`}
+                              >
+                                {p.technicals.entry_timing
+                                  .replace(" — Wait for Pullback", "")
+                                  .replace(" to Support", "")
+                                  .replace("Near ", "")}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         {p.catalyst_tags && p.catalyst_tags.length > 0 && (
                           <div className="mt-1 flex flex-wrap gap-1">
                             {p.catalyst_tags.map((tag) => (

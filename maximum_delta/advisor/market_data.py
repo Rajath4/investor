@@ -360,6 +360,8 @@ def fetch_screener_fundamentals(canon: str, ttl_seconds: int = 86400 * 3) -> dic
                     ratios["pat_turned_positive"] = 1.0
             if opm_series:
                 ratios["margin"] = opm_series[-1] / 100.0
+                if len(opm_series) >= 5:
+                    ratios["margin_delta_yoy"] = (opm_series[-1] - opm_series[-5]) / 100.0
 
         # Parse Cash Flows & Balance Sheet for CFO/PAT cash conversion and Debt
         cf_section = soup.select_one("#cash-flow table")
@@ -409,9 +411,12 @@ def fetch_screener_fundamentals(canon: str, ttl_seconds: int = 86400 * 3) -> dic
                     ratios["equity"] = equity_val
                     ratios["debt_equity"] = borrowings / equity_val
 
-        # Shareholding pattern (Promoter % & Institutional %)
+        # Shareholding pattern (Promoter %, Institutional % & QoQ Flow Delta, Pledging)
         sh_section = soup.select_one("#shareholding table")
         if sh_section:
+            curr_inst = 0.0
+            prev_inst = 0.0
+            has_prev_inst = False
             for tr in sh_section.select("tbody tr"):
                 cells = [c.get_text(strip=True) for c in tr.select("td")]
                 if len(cells) >= 3:
@@ -425,6 +430,28 @@ def fetch_screener_fundamentals(canon: str, ttl_seconds: int = 86400 * 3) -> dic
                             ratios["promoter_delta_qoq"] = (nums[-1] - nums[-2]) / 100.0
                     elif k.startswith("fiis") or k.startswith("diis"):
                         ratios["institutional_ownership"] = ratios.get("institutional_ownership", 0.0) + nums[-1] / 100.0
+                        curr_inst += nums[-1] / 100.0
+                        if len(nums) >= 2:
+                            prev_inst += nums[-2] / 100.0
+                            has_prev_inst = True
+                    elif "pledged" in k:
+                        ratios["pledging"] = max(0.0, nums[-1] / 100.0)
+            if has_prev_inst:
+                ratios["inst_delta_qoq"] = round(curr_inst - prev_inst, 4)
+
+        # Derive Price-to-Book (P/B) & PEG ratio when inputs exist
+        for li in soup.select("#top-ratios li"):
+            ne = li.select_one(".name")
+            ve = li.select_one(".number")
+            if ne and ve and "current price" in ne.get_text(" ", strip=True).lower():
+                cp = _clean_num(ve.get_text(strip=True))
+                if cp and ratios.get("book_value") and ratios["book_value"] > 0:
+                    ratios["pb"] = round(cp / ratios["book_value"], 2)
+                break
+        if ratios.get("pe") and ratios["pe"] > 0:
+            peg_g = ratios.get("eps_growth") or ratios.get("profit_cagr_3y")
+            if isinstance(peg_g, (int, float)) and peg_g > 0.03:
+                ratios["peg"] = round(ratios["pe"] / (peg_g * 100.0), 2)
 
         # About / Pros & Cons text snippets for Committee context
         about_el = soup.select_one(".company-profile .about p")

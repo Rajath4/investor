@@ -363,6 +363,84 @@ export type AuditTrailPayload = {
   };
 };
 
+export type TechnicalProfile = {
+  observations?: number;
+  stage: string;
+  stage_label: string;
+  entry_timing: string;
+  technical_score: number;
+  sma20?: number | null;
+  sma50?: number | null;
+  sma150?: number | null;
+  sma200?: number | null;
+  ema12?: number | null;
+  ema26?: number | null;
+  above_ma20?: boolean | null;
+  above_ma50?: boolean | null;
+  above_ma200?: boolean | null;
+  ma200_rising?: boolean | null;
+  dist_from_ma50_pct?: number | null;
+  distance_high_52w?: number | null;
+  rsi14?: number | null;
+  rsi_zone?: string;
+  macd_line?: number | null;
+  macd_signal?: number | null;
+  macd_hist?: number | null;
+  macd_state?: string;
+  up_down_vol_ratio_20d?: number | null;
+  volume_signal?: string;
+  bb_width_pct?: number | null;
+  volatility_squeeze?: boolean;
+  atr14?: number | null;
+  support_level?: number | null;
+  resistance_level?: number | null;
+  trailing_stop_atr?: number | null;
+};
+
+export type FourPillarScorecard = {
+  technical: {
+    score: number;
+    label: string;
+    stage?: string;
+    rsi14?: number | null;
+    macd_state?: string;
+    entry_timing?: string;
+    up_down_vol_ratio?: number | null;
+    support?: number | null;
+    trailing_stop_atr?: number | null;
+  };
+  fundamental: {
+    score: number;
+    label: string;
+    roce?: number | null;
+    eps_growth?: number | null;
+    revenue_growth?: number | null;
+    margin?: number | null;
+    margin_delta_yoy?: number | null;
+    cash_conversion?: number | null;
+    debt_equity?: number | null;
+  };
+  valuation: {
+    score: number;
+    label: string;
+    pe?: number | null;
+    peg?: number | null;
+    pb?: number | null;
+    rdcf_label?: string;
+    growth_edge?: number | null;
+  };
+  smart_money: {
+    score: number;
+    label: string;
+    forensic_badge?: string;
+    forensic_score?: number;
+    inst_ownership?: number | null;
+    inst_delta_qoq?: number | null;
+    promoter_ownership?: number | null;
+    promoter_delta_qoq?: number | null;
+  };
+};
+
 export type MarketFinderPick = {
   symbol: string;
   trading_symbol: string;
@@ -403,9 +481,14 @@ export type MarketFinderPick = {
   roce?: number | null;
   growth_yoy?: number | null;
   pe?: number | null;
+  peg?: number | null;
+  margin_delta_yoy?: number | null;
+  inst_delta_qoq?: number | null;
   max_drawdown?: number | null;
   from_52w_high?: number | null;
   cagr_3y_price?: number | null;
+  technicals?: Partial<TechnicalProfile>;
+  pillars?: Record<"technical" | "fundamental" | "valuation" | "smart_money", { score?: number; label?: string }>;
   ai_verdict?: "Top Buy" | "Strong Buy" | "Watch" | "Avoid Trap";
   ai_conviction?: number;
   ai_thesis?: string;
@@ -717,6 +800,8 @@ export type RadarCandidate = {
     ruin_risk: string;
     flags: string[];
   };
+  technicals?: TechnicalProfile;
+  pillars?: FourPillarScorecard;
   lenses: string[];
   primary_lens: string;
   reasons: string[];

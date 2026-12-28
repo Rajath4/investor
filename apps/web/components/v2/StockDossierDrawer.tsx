@@ -269,7 +269,7 @@ export function StockDossierDrawer({
             [
               ["outlook", "Outlook & Thesis"],
               ["trail", "Decision Trail"],
-              ["valuation", "Valuation & Chart"],
+              ["valuation", "Technicals & Fundamentals"],
               [
                 "lots",
                 holding
@@ -452,6 +452,228 @@ export function StockDossierDrawer({
 
                 {tab === "valuation" && (
                   <div className="space-y-4">
+                    {/* 4-Pillar Advisory Scorecard */}
+                    {prof?.pillars && (
+                      <div className="rounded-xl border border-slate-200 bg-white p-4">
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                            4-Pillar Advisory Scorecard
+                          </span>
+                          <EngineModeBadge mode="deterministic" compact />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                          {(
+                            [
+                              ["Technical & Trend", prof.pillars.technical, "bg-indigo-500"],
+                              ["Fundamentals", prof.pillars.fundamental, "bg-emerald-500"],
+                              ["Valuation", prof.pillars.valuation, "bg-sky-500"],
+                              ["Smart Money", prof.pillars.smart_money, "bg-amber-500"],
+                            ] as const
+                          ).map(([label, pil, barCls]) => (
+                            <div
+                              key={label}
+                              className="rounded-lg border border-slate-100 bg-slate-50 p-2.5"
+                            >
+                              <div className="text-[10px] font-semibold text-slate-500">
+                                {label}
+                              </div>
+                              <div className="mt-1 flex items-baseline justify-between gap-1 tabular-nums">
+                                <span className="text-lg font-extrabold text-slate-900">
+                                  {Math.round(pil.score)}
+                                </span>
+                                <span className="text-[10px] font-bold text-slate-600">
+                                  {pil.label}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 h-1.5 rounded-full bg-slate-200">
+                                <div
+                                  className={`h-full rounded-full ${barCls}`}
+                                  style={{ width: `${Math.max(4, Math.min(100, pil.score))}%` }}
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Technical & Trend Analysis Panel */}
+                    {prof?.technicals && (
+                      <div className="rounded-xl border border-slate-200 bg-white p-4">
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                            Technical &amp; Trend Analysis
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                prof.technicals.stage === "stage_2"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : prof.technicals.stage === "stage_4"
+                                    ? "bg-rose-100 text-rose-800"
+                                    : prof.technicals.stage === "stage_3"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-sky-100 text-sky-800"
+                              }`}
+                            >
+                              {prof.technicals.stage_label}
+                            </span>
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                prof.technicals.entry_timing.includes("Avoid")
+                                  ? "bg-rose-100 text-rose-800"
+                                  : prof.technicals.entry_timing.includes("Extended")
+                                    ? "bg-amber-100 text-amber-800"
+                                    : prof.technicals.entry_timing.includes("Pivot") ||
+                                        prof.technicals.entry_timing.includes("Pullback")
+                                      ? "bg-emerald-100 text-emerald-800"
+                                      : "bg-slate-100 text-slate-700"
+                              }`}
+                            >
+                              {prof.technicals.entry_timing}
+                            </span>
+                            <EngineModeBadge mode="deterministic" compact />
+                          </div>
+                        </div>
+
+                        {/* RSI(14) Visual Gauge + MACD + Volume Accumulation */}
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                          <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-xs tabular-nums">
+                            <div className="flex justify-between text-[11px]">
+                              <span className="text-slate-500">RSI (14)</span>
+                              <span className="font-bold text-slate-900">
+                                {prof.technicals.rsi14 != null ? prof.technicals.rsi14.toFixed(1) : "—"} ·{" "}
+                                <span
+                                  className={
+                                    prof.technicals.rsi_zone === "Overbought"
+                                      ? "text-amber-700"
+                                      : prof.technicals.rsi_zone === "Oversold"
+                                        ? "text-rose-600"
+                                        : "text-emerald-700"
+                                  }
+                                >
+                                  {prof.technicals.rsi_zone}
+                                </span>
+                              </span>
+                            </div>
+                            <div className="relative mt-2 h-2 rounded-full bg-gradient-to-r from-rose-200 via-emerald-200 to-amber-300">
+                              {prof.technicals.rsi14 != null && (
+                                <span
+                                  className="absolute top-1/2 h-3.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-slate-900 shadow"
+                                  style={{ left: `${Math.max(2, Math.min(98, prof.technicals.rsi14))}%` }}
+                                />
+                              )}
+                            </div>
+                            <div className="mt-1 flex justify-between text-[9px] text-slate-400">
+                              <span>30 Oversold</span>
+                              <span>50</span>
+                              <span>75 Overbought</span>
+                            </div>
+                          </div>
+
+                          <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-xs tabular-nums">
+                            <div className="text-[11px] text-slate-500">MACD (12,26,9)</div>
+                            <div
+                              className={`mt-1 text-sm font-bold ${
+                                (prof.technicals.macd_state || "").includes("Bullish")
+                                  ? "text-emerald-700"
+                                  : (prof.technicals.macd_state || "").includes("Bearish")
+                                    ? "text-rose-600"
+                                    : "text-slate-700"
+                              }`}
+                            >
+                              {prof.technicals.macd_state || "Neutral"}
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-slate-500">
+                              Hist:{" "}
+                              {prof.technicals.macd_hist != null
+                                ? `${prof.technicals.macd_hist >= 0 ? "+" : ""}${prof.technicals.macd_hist.toFixed(2)}`
+                                : "—"}
+                              {prof.technicals.volatility_squeeze && (
+                                <span className="ml-1.5 rounded bg-indigo-100 px-1 py-0.5 font-bold text-indigo-800">
+                                  VCP Squeeze
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-xs tabular-nums">
+                            <div className="text-[11px] text-slate-500">Up/Down Vol (20d)</div>
+                            <div className="mt-1 text-sm font-bold text-slate-900">
+                              {prof.technicals.up_down_vol_ratio_20d != null
+                                ? `${prof.technicals.up_down_vol_ratio_20d.toFixed(2)}x`
+                                : "—"}
+                            </div>
+                            <div
+                              className={`mt-0.5 text-[10px] font-semibold ${
+                                prof.technicals.volume_signal === "Institutional Accumulation"
+                                  ? "text-emerald-700"
+                                  : prof.technicals.volume_signal === "Distribution"
+                                    ? "text-rose-600"
+                                    : "text-slate-500"
+                              }`}
+                            >
+                              {prof.technicals.volume_signal}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Moving Average Alignment & Actionable Levels */}
+                        <div className="mt-2.5 grid grid-cols-2 gap-2 text-[11px] tabular-nums sm:grid-cols-6">
+                          {(
+                            [
+                              ["SMA 20", prof.technicals.sma20, prof.technicals.above_ma20],
+                              ["SMA 50", prof.technicals.sma50, prof.technicals.above_ma50],
+                              ["SMA 200", prof.technicals.sma200, prof.technicals.above_ma200],
+                            ] as const
+                          ).map(([lbl, val, above]) => (
+                            <div key={lbl} className="rounded-lg border border-slate-100 bg-white px-2.5 py-1.5">
+                              <div className="text-[10px] text-slate-400">{lbl}</div>
+                              <div className="font-bold text-slate-900">
+                                {val != null ? formatINR(val) : "—"}
+                              </div>
+                              {above != null && (
+                                <div className={`text-[9px] font-bold ${above ? "text-emerald-700" : "text-rose-600"}`}>
+                                  {above ? "Above" : "Below"}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                          <div className="rounded-lg border border-slate-100 bg-white px-2.5 py-1.5">
+                            <div className="text-[10px] text-slate-400">Support Floor</div>
+                            <div className="font-bold text-emerald-700">
+                              {prof.technicals.support_level != null
+                                ? formatINR(prof.technicals.support_level)
+                                : "—"}
+                            </div>
+                            <div className="text-[9px] text-slate-400">Nearest base</div>
+                          </div>
+                          <div className="rounded-lg border border-slate-100 bg-white px-2.5 py-1.5">
+                            <div className="text-[10px] text-slate-400">52W High</div>
+                            <div className="font-bold text-slate-900">
+                              {prof.technicals.resistance_level != null
+                                ? formatINR(prof.technicals.resistance_level)
+                                : "—"}
+                            </div>
+                            <div className="text-[9px] text-slate-400">
+                              {prof.technicals.distance_high_52w != null
+                                ? `${(prof.technicals.distance_high_52w * 100).toFixed(1)}% away`
+                                : "Resistance"}
+                            </div>
+                          </div>
+                          <div className="rounded-lg border border-rose-100 bg-rose-50/40 px-2.5 py-1.5">
+                            <div className="text-[10px] text-rose-500">2×ATR Stop</div>
+                            <div className="font-bold text-rose-700">
+                              {prof.technicals.trailing_stop_atr != null
+                                ? formatINR(prof.technicals.trailing_stop_atr)
+                                : "—"}
+                            </div>
+                            <div className="text-[9px] text-rose-500/80">Risk guide</div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="rounded-xl border border-slate-200 bg-white p-4">
                       <div className="mb-2 flex items-center justify-between">
                         <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -576,6 +798,24 @@ export function StockDossierDrawer({
                               : "—",
                           ],
                           ["Promoter %", formatPct(prof?.features?.promoter_ownership)],
+                          [
+                            "OPM YoY Δ",
+                            prof?.features?.margin_delta_yoy != null
+                              ? `${prof.features.margin_delta_yoy >= 0 ? "+" : ""}${(prof.features.margin_delta_yoy * 10000).toFixed(0)} bps`
+                              : "—",
+                          ],
+                          [
+                            "FII+DII QoQ Δ",
+                            prof?.features?.inst_delta_qoq != null
+                              ? formatPct(prof.features.inst_delta_qoq, true, 2)
+                              : "—",
+                          ],
+                          [
+                            "PEG Ratio",
+                            prof?.features?.peg != null
+                              ? `${Number(prof.features.peg).toFixed(2)}x`
+                              : "—",
+                          ],
                         ].map(([label, val]) => (
                           <div
                             key={label}

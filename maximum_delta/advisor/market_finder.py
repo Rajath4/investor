@@ -181,7 +181,7 @@ def _snapshot_with_reason(item: dict, fetch_chart) -> tuple[dict | None, str | N
         floor = MIN_TRADED_VALUE_ETF if is_etf else MIN_TRADED_VALUE_STOCK
         if _num(feats.get("average_traded_value")) < floor:
             return None, "illiquid"
-        return {"item": item, "feats": feats, "closes": closes, "name": chart.get("long_name")}, None
+        return {"item": item, "feats": feats, "closes": closes, "bars": bars, "name": chart.get("long_name")}, None
     except Exception as exc:
         logger.debug("snapshot_failed sym=%s err=%s", item.get("symbol"), type(exc).__name__)
         return None, "error"
@@ -212,9 +212,17 @@ def _pre_scores(snaps: dict[str, dict]) -> dict[str, dict[str, float]]:
         s3 = 0.40 * r60[k] + 0.25 * r120[k] + 0.20 * sharpe60[k] + 0.15 * near_high[k]
         if not f.get("above_ma60"):
             s3 *= 0.6
-        if _num(f.get("return_20d")) > 0.30:
-            s3 *= 0.7  # over-extended, mean-reversion risk
+        if _num(f.get("return_20d")) > 0.30 or _num(f.get("rsi14"), 50.0) > 80.0 or _num(f.get("dist_from_ma50_pct")) > 0.28:
+            s3 *= 0.72  # over-extended, mean-reversion risk
+        if f.get("above_ma50") and f.get("above_ma200"):
+            s3 *= 1.06
+        if _num(f.get("up_down_vol_ratio_20d"), 1.0) > 1.25:
+            s3 *= 1.05
         s6 = 0.35 * r120[k] + 0.25 * r252[k] + 0.20 * r60[k] + 0.20 * sharpe120[k]
+        if f.get("above_ma50") and f.get("above_ma200"):
+            s6 *= 1.05
+        if _num(f.get("up_down_vol_ratio_20d"), 1.0) > 1.25:
+            s6 *= 1.04
         s1 = 0.40 * r252[k] + 0.30 * r120[k] + 0.30 * calm[k]
         if not f.get("above_ma200"):
             s1 *= 0.8
@@ -318,9 +326,38 @@ def _pick_payload(
         "roce": vals.get("roce"),
         "growth_yoy": vals.get("eps_growth") if vals.get("eps_growth") is not None else vals.get("revenue_growth"),
         "pe": prof["reverse_dcf"].get("pe"),
+        "peg": vals.get("peg"),
+        "margin_delta_yoy": vals.get("margin_delta_yoy"),
+        "inst_delta_qoq": vals.get("inst_delta_qoq"),
         "max_drawdown": vals.get("max_drawdown"),
         "from_52w_high": vals.get("distance_high"),
         "cagr_3y_price": vals.get("cagr_3y_price"),
+        "technicals": {
+            k: prof.get("technicals", {}).get(k)
+            for k in (
+                "stage",
+                "stage_label",
+                "entry_timing",
+                "technical_score",
+                "rsi14",
+                "rsi_zone",
+                "macd_state",
+                "up_down_vol_ratio_20d",
+                "volume_signal",
+                "dist_from_ma50_pct",
+                "support_level",
+                "resistance_level",
+                "trailing_stop_atr",
+                "volatility_squeeze",
+            )
+        },
+        "pillars": {
+            pk: {
+                "score": (prof.get("pillars") or {}).get(pk, {}).get("score"),
+                "label": (prof.get("pillars") or {}).get(pk, {}).get("label"),
+            }
+            for pk in ("technical", "fundamental", "valuation", "smart_money")
+        },
     }
 
 
@@ -519,7 +556,7 @@ def run_market_scan(
         ratios = (fund or {}).get("ratios") or {}
         vals = {**snap["feats"], **{k: v for k, v in ratios.items() if isinstance(v, (int, float))}}
         vals["price"] = float(snap["feats"].get("price") or snap["closes"][-1])
-        prof = build_profile(sym, item, vals, _num(vals.get("return_60d")) - med60)
+        prof = build_profile(sym, item, vals, _num(vals.get("return_60d")) - med60, bars=snap.get("bars"))
         outlook = build_outlook(compute_vol_stats(snap["closes"]), prof["base_3y_cagr"], is_etf)
         cands[sym] = {
             "snap": snap,

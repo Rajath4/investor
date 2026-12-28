@@ -11,6 +11,7 @@ from ..corporate_actions import adjusted_history
 from ..db import latest, records, stamp
 from ..market import features as price_features, fundamentals as fund_features
 from .outlook import build_outlook, compute_vol_stats
+from .technicals import compute_technical_profile
 
 
 def implied_growth_reverse_dcf(
@@ -281,6 +282,17 @@ def classify_lenses_and_baseline_cagr(
         lenses.append("Mispriced Growth")
         reasons.append(f"Observed growth beats market-implied growth by +{rdcf['growth_edge']*100:.1f}%/yr")
 
+    # 6. Operating Leverage & Institutional Accumulation Signals
+    margin_delta = vals.get("margin_delta_yoy")
+    if isinstance(margin_delta, (int, float)) and margin_delta >= 0.02:
+        reasons.append(f"Operating leverage (+{margin_delta*10000:.0f} bps OPM YoY)")
+    inst_delta = vals.get("inst_delta_qoq")
+    ud_vol = vals.get("up_down_vol_ratio_20d")
+    if (isinstance(inst_delta, (int, float)) and inst_delta >= 0.005) or (
+        isinstance(ud_vol, (int, float)) and ud_vol >= 1.35
+    ):
+        reasons.append("Institutional accumulation signal")
+
     if not lenses:
         lenses.append("Core Watch")
         if ret_252 is not None:
@@ -320,12 +332,14 @@ def classify_lenses_and_baseline_cagr(
     vol = vals.get("volatility") or 0.28
     spread = max(0.09, min(0.20, vol * 0.42))
 
-    # Composite 0-100 Quant Conviction Score
+    # Composite 0-100 Quant Conviction Score (incorporates Technical Stage bonus/penalty)
+    stage_bonus = 4.0 if vals.get("_stage") == "stage_2" else (-8.0 if vals.get("_stage") == "stage_4" else 0.0)
     raw_score = (
         45.0
         + base_cagr * 135.0
         + (forensic["score"] - 75) * 0.35
         + (6.0 if above_60 else -4.0)
+        + stage_bonus
         + min(10.0, len([x for x in lenses if x != "Core Watch"]) * 3.5)
     )
     score = round(max(12.0, min(98.0, raw_score)), 1)
@@ -341,9 +355,182 @@ def classify_lenses_and_baseline_cagr(
     }
 
 
-def build_profile(canon: str, inst: dict, vals: dict, rel_60: float) -> dict:
-    """Valuation, forensic and lens profile from a flat values dict (prices + fundamentals)."""
+def _pillar_label(score: float) -> str:
+    if score >= 78:
+        return "Strong"
+    if score >= 60:
+        return "Solid"
+    if score >= 45:
+        return "Mixed"
+    return "Weak"
+
+
+def build_four_pillar_scorecard(vals: dict, rdcf: dict, forensic: dict, tech: dict) -> dict:
+    """Build deterministic 4-Pillar Advisory Scorecard (0-100 each)."""
+    # 1. Technical & Trend
+    t_score = round(float(tech.get("technical_score") or 50.0), 1)
+
+    # 2. Fundamentals & Growth
+    f_pts = 50.0
+    roce = vals.get("roce")
+    roe = vals.get("roe")
+    cap_eff = max(roce or 0.0, roe or 0.0)
+    if cap_eff >= 0.22:
+        f_pts += 18.0
+    elif cap_eff >= 0.14:
+        f_pts += 10.0
+    elif roce is not None and roce < 0:
+        f_pts -= 22.0
+    eg = vals.get("eps_growth")
+    rg = vals.get("revenue_growth")
+    g_use = eg if isinstance(eg, (int, float)) else rg
+    if isinstance(g_use, (int, float)):
+        if g_use >= 0.25:
+            f_pts += 16.0
+        elif g_use >= 0.12:
+            f_pts += 9.0
+        elif g_use < 0:
+            f_pts -= 16.0
+    md = vals.get("margin_delta_yoy")
+    if isinstance(md, (int, float)):
+        if md >= 0.02:
+            f_pts += 8.0
+        elif md <= -0.02:
+            f_pts -= 8.0
+    cc = vals.get("cash_conversion")
+    if isinstance(cc, (int, float)):
+        if cc >= 0.85:
+            f_pts += 6.0
+        elif cc < 0.45:
+            f_pts -= 12.0
+    de = vals.get("debt_equity")
+    if isinstance(de, (int, float)):
+        if de <= 0.35:
+            f_pts += 4.0
+        elif de > 1.5:
+            f_pts -= 10.0
+    f_score = round(max(5.0, min(100.0, f_pts)), 1)
+
+    # 3. Valuation
+    lbl = rdcf.get("label") or ""
+    if lbl == "Index / Commodity ETF":
+        v_score = 70.0
+    elif lbl == "Mispriced Compounder":
+        v_score = 88.0
+    elif lbl == "Fairly Priced Growth":
+        v_score = 70.0
+    elif lbl == "Premium — Needs Execution":
+        v_score = 48.0
+    elif lbl == "Priced for Perfection":
+        v_score = 26.0
+    else:
+        v_score = 52.0
+    peg = vals.get("peg")
+    if isinstance(peg, (int, float)) and peg > 0:
+        if peg <= 1.2:
+            v_score = min(100.0, v_score + 8.0)
+        elif peg >= 3.5:
+            v_score = max(10.0, v_score - 10.0)
+    v_score = round(v_score, 1)
+
+    # 4. Smart Money & Hygiene
+    sm_pts = float(forensic.get("score") or 65.0) * 0.72
+    inst_d = vals.get("inst_delta_qoq")
+    if isinstance(inst_d, (int, float)):
+        if inst_d >= 0.01:
+            sm_pts += 14.0
+        elif inst_d >= 0.002:
+            sm_pts += 8.0
+        elif inst_d <= -0.01:
+            sm_pts -= 10.0
+    ud = tech.get("up_down_vol_ratio_20d")
+    if isinstance(ud, (int, float)):
+        if ud >= 1.3:
+            sm_pts += 12.0
+        elif ud >= 1.0:
+            sm_pts += 6.0
+        elif ud < 0.75:
+            sm_pts -= 8.0
+    p_d = vals.get("promoter_delta_qoq")
+    if isinstance(p_d, (int, float)):
+        if p_d > 0.001:
+            sm_pts += 5.0
+        elif p_d < -0.02:
+            sm_pts -= 10.0
+    sm_score = round(max(5.0, min(100.0, sm_pts)), 1)
+
+    return {
+        "technical": {
+            "score": t_score,
+            "label": _pillar_label(t_score),
+            "stage": tech.get("stage_label"),
+            "rsi14": tech.get("rsi14"),
+            "macd_state": tech.get("macd_state"),
+            "entry_timing": tech.get("entry_timing"),
+            "up_down_vol_ratio": tech.get("up_down_vol_ratio_20d"),
+            "support": tech.get("support_level"),
+            "trailing_stop_atr": tech.get("trailing_stop_atr"),
+        },
+        "fundamental": {
+            "score": f_score,
+            "label": _pillar_label(f_score),
+            "roce": vals.get("roce"),
+            "eps_growth": vals.get("eps_growth"),
+            "revenue_growth": vals.get("revenue_growth"),
+            "margin": vals.get("margin"),
+            "margin_delta_yoy": vals.get("margin_delta_yoy"),
+            "cash_conversion": vals.get("cash_conversion"),
+            "debt_equity": vals.get("debt_equity"),
+        },
+        "valuation": {
+            "score": v_score,
+            "label": _pillar_label(v_score),
+            "pe": rdcf.get("pe"),
+            "peg": vals.get("peg"),
+            "pb": vals.get("pb"),
+            "rdcf_label": rdcf.get("label"),
+            "growth_edge": rdcf.get("growth_edge"),
+        },
+        "smart_money": {
+            "score": sm_score,
+            "label": _pillar_label(sm_score),
+            "forensic_badge": forensic.get("badge"),
+            "forensic_score": forensic.get("score"),
+            "inst_ownership": vals.get("institutional_ownership"),
+            "inst_delta_qoq": vals.get("inst_delta_qoq"),
+            "promoter_ownership": vals.get("promoter_ownership"),
+            "promoter_delta_qoq": vals.get("promoter_delta_qoq"),
+        },
+    }
+
+
+def build_profile(canon: str, inst: dict, vals: dict, rel_60: float, bars=None) -> dict:
+    """Valuation, forensic, technical, 4-pillar and lens profile from prices + fundamentals."""
     is_etf = inst.get("instrument_type") == "etf"
+    tech = compute_technical_profile(bars) if bars is not None else {
+        "stage": "unknown",
+        "stage_label": "Pending History",
+        "entry_timing": "Pending History",
+        "technical_score": float(vals.get("technical_score") or 50.0),
+        "sma20": vals.get("sma20"),
+        "sma50": vals.get("sma50"),
+        "sma200": vals.get("sma200"),
+        "above_ma50": vals.get("above_ma50"),
+        "above_ma200": vals.get("above_ma200"),
+        "dist_from_ma50_pct": vals.get("dist_from_ma50_pct"),
+        "rsi14": vals.get("rsi14"),
+        "rsi_zone": "Neutral",
+        "macd_hist": vals.get("macd_hist"),
+        "macd_state": "Neutral",
+        "up_down_vol_ratio_20d": vals.get("up_down_vol_ratio_20d"),
+        "volume_signal": "Unavailable",
+        "bb_width_pct": vals.get("bb_width_pct"),
+        "volatility_squeeze": False,
+        "support_level": None,
+        "resistance_level": None,
+        "trailing_stop_atr": None,
+    }
+    vals_aug = {**vals, "_stage": tech.get("stage")}
     obs_parts = [
         vals[k]
         for k in ("eps_growth", "profit_cagr_3y", "revenue_growth", "sales_cagr_3y")
@@ -352,8 +539,9 @@ def build_profile(canon: str, inst: dict, vals: dict, rel_60: float) -> dict:
     obs_g = float(np.median(obs_parts)) if obs_parts else None
     rdcf = evaluate_reverse_dcf(vals.get("pe"), obs_g, is_etf=is_etf)
     forensic = scan_forensics(vals, inst.get("sector", ""), is_etf=is_etf)
-    profile = classify_lenses_and_baseline_cagr(canon, inst, vals, rdcf, forensic, rel_60)
-    return {"reverse_dcf": rdcf, "forensic": forensic, **profile}
+    profile = classify_lenses_and_baseline_cagr(canon, inst, vals_aug, rdcf, forensic, rel_60)
+    pillars = build_four_pillar_scorecard(vals, rdcf, forensic, tech)
+    return {"reverse_dcf": rdcf, "forensic": forensic, "technicals": tech, "pillars": pillars, **profile}
 
 
 def scan_universe(session, cutoff: str | None = None) -> list[dict]:
@@ -410,6 +598,7 @@ def scan_universe(session, cutoff: str | None = None) -> list[dict]:
                 "latest_fundamental_time": f_rows[-1]["event_time"] if f_rows else None,
                 "latest_evidence_hash": ev_rows[-1]["content_hash"] if ev_rows else "",
                 "vol_stats": compute_vol_stats(closes),
+                "_bars": bars,
             }
         )
 
@@ -434,9 +623,19 @@ def scan_universe(session, cutoff: str | None = None) -> list[dict]:
         ]
         obs_g = float(np.median(obs_g_parts)) if obs_g_parts else None
 
-        built = build_profile(item["symbol"], item, vals, rel_60)
-        rdcf, forensic = built["reverse_dcf"], built["forensic"]
-        profile = {k: v for k, v in built.items() if k not in ("reverse_dcf", "forensic")}
+        item_bars = item.pop("_bars", None)
+        built = build_profile(item["symbol"], item, vals, rel_60, bars=item_bars)
+        rdcf, forensic, tech, pillars = (
+            built["reverse_dcf"],
+            built["forensic"],
+            built["technicals"],
+            built["pillars"],
+        )
+        profile = {
+            k: v
+            for k, v in built.items()
+            if k not in ("reverse_dcf", "forensic", "technicals", "pillars")
+        }
         profile["outlook"] = build_outlook(item["vol_stats"], profile["base_3y_cagr"], is_etf)
 
         # Attach cached living thesis if available
@@ -448,6 +647,8 @@ def scan_universe(session, cutoff: str | None = None) -> list[dict]:
                 **item,
                 "reverse_dcf": rdcf,
                 "forensic": forensic,
+                "technicals": tech,
+                "pillars": pillars,
                 **profile,
                 "living_thesis": thesis_data,
             }

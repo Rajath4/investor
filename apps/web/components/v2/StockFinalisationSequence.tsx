@@ -331,10 +331,10 @@ export function StockFinalisationSequence({
               {step2Data?.summary || "Evaluated technical trend, ROCE/growth quality, implied valuation, and accounting hygiene."}
             </p>
 
-            {/* Quick Metric Chips */}
-            {step2Data?.inputs_used && step2Data.inputs_used.length > 0 && (
+            {/* Quick Metric Chips (incl. Technicals & Trend) */}
+            {(step2Data?.inputs_used?.length || prof?.technicals) && (
               <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
-                {step2Data.inputs_used.map((inp) => (
+                {step2Data?.inputs_used?.map((inp) => (
                   <span
                     key={inp}
                     className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-semibold text-slate-700"
@@ -342,6 +342,34 @@ export function StockFinalisationSequence({
                     {inp}
                   </span>
                 ))}
+                {prof?.technicals?.stage_label && (
+                  <span
+                    className={`rounded border px-2 py-0.5 font-semibold ${
+                      prof.technicals.stage === "stage_2"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                        : prof.technicals.stage === "stage_4"
+                          ? "border-rose-200 bg-rose-50 text-rose-800"
+                          : "border-slate-200 bg-slate-50 text-slate-700"
+                    }`}
+                  >
+                    {prof.technicals.stage_label}
+                  </span>
+                )}
+                {prof?.technicals?.rsi14 != null && (
+                  <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-semibold text-slate-700">
+                    RSI {prof.technicals.rsi14.toFixed(0)}
+                  </span>
+                )}
+                {prof?.technicals?.macd_state && prof.technicals.macd_state !== "Neutral" && (
+                  <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-semibold text-slate-700">
+                    MACD {prof.technicals.macd_state}
+                  </span>
+                )}
+                {prof?.technicals?.entry_timing && (
+                  <span className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-800">
+                    {prof.technicals.entry_timing}
+                  </span>
+                )}
               </div>
             )}
 
