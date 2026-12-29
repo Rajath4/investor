@@ -1,11 +1,11 @@
-# Evidence-linked research
+# AI Agents & Research Committee
 
-The router first performs cheap structured triage on stored evidence. Supported claims then permit role-specific research: Fundamental, Earnings, Industry, Management, Catalyst, Valuation, Momentum/Technical, Ownership/Flow, Forensic, News/Event and Regulatory, followed by independent Bull and Bear roles.
+> **Updated for Maximum Delta v2:** The complete, authoritative documentation for the 10-agent roster, both 6-stage pipelines, Pydantic schemas, Materiality Cache, model catalog, deep thinking, and fallback governance now lives in **[docs/ai-agents.md](ai-agents.md)**.
 
-Outputs use a Pydantic schema: candidate; directional claims with confidence and evidence/counter-evidence IDs; catalysts; risks; unknowns; thesis breakers. Claims without supplied IDs, unknown IDs, malformed JSON or the wrong candidate are rejected. Source text is explicitly treated as untrusted data in prompts. A citation validates provenance, not logical entailment; user review is still required.
+## Quick Summary
 
-Bull and Bear receive the same original evidence and do not debate until disagreement disappears. Missing providers or budget produce incomplete research, not fabricated substitute analysis. Source IDs and model outputs are persisted. Context hashes avoid rerunning unchanged complete research. Thesis updates append versions.
+- **4 Deterministic Engines (₹0):** Groww FIFO Engine, Quant/Reverse-DCF/Forensic Engine, Materiality Cache, and After-Tax Switch & LTCG Engine.
+- **6 Gemini AI Roles:** Filing & Catalyst Analyst, Growth & Moat Analyst, Devil's Advocate *(bundled into 1 `StockCommittee` call)*, Chief Investment Officer *(sequential)*, Market Discovery AI Strategist *(4 sub-roles in 1 `FinderMemo` call)*, and Portfolio Q&A Advisor *(tool-augmented chat)*.
+- **Cost & Honesty Controls:** ₹0 Materiality Cache (14d / <8% move), hard monthly USD budget cap, `model_usage` ledger, explicit `fallback_used` reporting, and deterministic offline degradation.
 
-The living thesis captures claims, risks, catalysts, unknowns and independent bull/bear results, with links to research. User-defined numeric reduction/review conditions are evaluated against fresh features; state transitions create targeted events. Unresearched holdings receive an explicit incomplete thesis. Fully populated catalyst calendars and automatic semantic claim monitoring remain incomplete. Imported events trigger targeted research. Retrieval chat quotes local state and links sources without pretending to provide a general-purpose LLM conversation.
-
-When AI providers are configured, each portfolio review researches owned securities plus up to `REVIEW_RESEARCH_LIMIT` finalists (default 3). It reacquires current portfolio state after provider calls before producing a decision. This is a research capacity limit, not a limit on holdings.
+For full diagrams, schemas, and troubleshooting, read **[docs/ai-agents.md](ai-agents.md)**.
