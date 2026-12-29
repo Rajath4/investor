@@ -1,11 +1,8 @@
-# AI Agents & Research Committee
+# AI Agents (Quick Pointer)
 
-> **Updated for Maximum Delta v2:** The complete, authoritative documentation for the 10-agent roster, both 6-stage pipelines, Pydantic schemas, Materiality Cache, model catalog, deep thinking, and fallback governance now lives in **[docs/ai-agents.md](ai-agents.md)**.
+For the full, easy-to-read guide on how all 10 roles work (4 local math engines + 6 Gemini AI roles), the step-by-step pipelines, cost controls, model choices, and fallbacks, head over to **[docs/ai-agents.md](ai-agents.md)**.
 
-## Quick Summary
-
-- **4 Deterministic Engines (₹0):** Groww FIFO Engine, Quant/Reverse-DCF/Forensic Engine, Materiality Cache, and After-Tax Switch & LTCG Engine.
-- **6 Gemini AI Roles:** Filing & Catalyst Analyst, Growth & Moat Analyst, Devil's Advocate *(bundled into 1 `StockCommittee` call)*, Chief Investment Officer *(sequential)*, Market Discovery AI Strategist *(4 sub-roles in 1 `FinderMemo` call)*, and Portfolio Q&A Advisor *(tool-augmented chat)*.
-- **Cost & Honesty Controls:** ₹0 Materiality Cache (14d / <8% move), hard monthly USD budget cap, `model_usage` ledger, explicit `fallback_used` reporting, and deterministic offline degradation.
-
-For full diagrams, schemas, and troubleshooting, read **[docs/ai-agents.md](ai-agents.md)**.
+**The 30-second version:**
+- Normal code does all the math and filtering first for ₹0.
+- Gemini reads those verified numbers through bundled multi-role prompts (`StockCommittee`, `FinderMemo`), plus a portfolio-wide `CIOPortfolioSynthesis` and an on-demand `AdvisorChat`.
+- A 14-day / 8% move Materiality Cache avoids paying twice for unchanged stocks, a hard monthly cap stops runaway spend, and any fallback model swap is always clearly labeled.

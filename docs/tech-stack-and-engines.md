@@ -1,141 +1,154 @@
-# Technology Stack & Quantitative / Tax Engines
+# Tech Stack & How the Math Works
 
-> **Progressive disclosure:** Section 1 is a quick technology matrix. Sections 2–7 explain every financial, technical, valuation, outlook, and tax engine in **plain English first**, followed by the **exact formulas, weights, and code references**.
+This guide covers two things: the tools used to build Maximum Delta, and the exact math behind every score, chart indicator, return range, tax estimate, and Groww fee. Every section starts with a simple explanation before showing the exact formula.
 
 ---
 
-## 1. Complete Technology Stack Matrix
+## 1. The Tools We Used (and Why)
 
-| Layer | Technology | Version | Role & Rationale |
+| Part of the app | Tool | Version | Why we chose it |
 | --- | --- | --- | --- |
-| **Frontend Framework** | Next.js (Webpack) + React | `16.3.5` / `19.1.0` | Fast App Router UI, built-in `/api/*` rewrite proxy to backend, clean static/dynamic output. |
-| **Language (UI)** | TypeScript | `^5.7.0` | Strict end-to-end API contract typing (`v2-types.ts`, `--noUnusedLocals --noUnusedParameters`). |
-| **Styling & Icons** | Tailwind CSS v4 + Lucide React | `^4.0.0` / `^0.468.0` | Crisp, accessible utility styling and lightweight vector icons. |
-| **Data Visualization** | Recharts | `^3.10.1` | Interactive after-tax wealth race bar charts and price history area charts. |
-| **Backend API** | FastAPI + Uvicorn | `>=0.115` / `>=0.34` | High-speed typed HTTP gateway, Pydantic v2 validation, auto OpenAPI/Swagger at `/docs`. |
-| **Data Validation** | Pydantic v2 + `pydantic-settings` | `>=2.7` | Strict request/response contracts and structured LLM JSON schema enforcement. |
-| **Database & ORM** | SQLAlchemy 2.0 + SQLite WAL *(default)* / PostgreSQL 16 *(Docker)* | `>=2.0` / `psycopg>=3.2` | Zero-ops local ACID storage with WAL mode, `Numeric` precision for money, and optional Postgres parity. |
-| **Numerical Computing** | NumPy + SciPy + Python `Decimal` | `>=2` / `>=1.14` | Vectorized returns/volatility/technicals; exact `Decimal` arithmetic for cash, FIFO lots, taxes, and fees. |
-| **HTTP & Scheduling** | `httpx` + APScheduler | `>=0.28` / `>=3.11` | Bounded-timeout REST calls (mockable via `httpx.MockTransport` in tests) and coalesced 5-minute scheduler ticks. |
-| **Broker Integration** | `growwapi` *(optional extra)* | `>=1.5` | Read-only Groww portfolio/orders/cash/quote sync with auto token exchange. |
-| **Document Parsing** | `pypdf` | `>=6` | Text extraction for uploaded company PDFs and filings. |
-| **AI Provider** | Google Gemini REST API (`v1beta`) | Native `httpx` client | No heavy SDK lock-in; exact control over `thinkingConfig`, timeouts, token/cost logging, and fallbacks. |
-| **Testing & Lint** | `pytest` + `ruff` + `vitest` + Playwright | `>=8` / `>=0.16` / `^4.1` / `^1.50` | 114 backend tests, unused-code checks, frontend unit tests, and headless Chromium E2E suite. |
+| **Web UI** | Next.js (Webpack) + React | `16.3.5` / `19.1.0` | Fast, reliable React app with a built-in proxy so the browser never deals with cross-port CORS headaches. |
+| **Type Safety (UI)** | TypeScript | `^5.7.0` | Catches mismatched field names between Python and React before you even run the app. |
+| **Styling & Icons** | Tailwind CSS v4 + Lucide React | `^4.0.0` / `^0.468.0` | Clean, responsive styling and crisp icons with almost zero CSS bloat. |
+| **Charts** | Recharts | `^3.10.1` | Interactive bar charts (after-tax wealth race) and area charts (price history). |
+| **Backend API** | FastAPI + Uvicorn | `>=0.115` / `>=0.34` | Fast Python API that automatically validates inputs and generates live Swagger docs at `/docs`. |
+| **Validation** | Pydantic v2 + `pydantic-settings` | `>=2.7` | Checks every API request and forces Gemini replies to follow strict JSON shapes. |
+| **Database** | SQLAlchemy 2.0 + SQLite WAL *(default)* / PostgreSQL 16 *(Docker)* | `>=2.0` / `psycopg>=3.2` | A single local database file for everyday use, with clean Postgres support if you ever use Docker. |
+| **Math & Money** | NumPy + SciPy + Python `Decimal` | `>=2` / `>=1.14` | NumPy handles fast stock indicators; `Decimal` keeps rupees, quantities, and tax math exact. |
+| **HTTP & Scheduling** | `httpx` + APScheduler | `>=0.28` / `>=3.11` | Clean REST calls with timeouts and a lightweight 5-minute schedule checker. |
+| **Broker Read-Only** | `growwapi` *(optional)* | `>=1.5` | Connects read-only to Groww for holdings, cash, orders, and quotes. |
+| **PDF Reading** | `pypdf` | `>=6` | Extracts text from uploaded company filings and PDFs. |
+| **AI Brain** | Google Gemini REST API (`v1beta`) | Direct `httpx` call | No bloated SDK — gives us full control over thinking mode, timeouts, exact costs, and fallbacks. |
+| **Testing & Lint** | `pytest` + `ruff` + `vitest` + Playwright | `>=8` / `>=0.16` / `^4.1` / `^1.50` | Covers Python logic, unused code, UI helpers, and real browser workflows. |
 
 ---
 
-## 2. Reverse-DCF Implied Growth Solver (`quant_brain.py`)
+## 2. Reverse-DCF: "How Much Growth Is Already Baked Into the Price?"
 
-**Plain English:** Instead of guessing a fair price target, Reverse-DCF asks *"How fast must this company grow earnings every year for the next 5 years to justify today's P/E ratio?"* — then compares that expectation against its **actual observed growth**.
+**Simple idea:** Trying to guess a stock's "exact fair price" is full of guesswork. Reverse-DCF flips the question around: given today's P/E ratio, *how fast does this company have to grow its profits every year for the next 5 years just to justify what people are already paying?*
 
-**Exact Model:**
-- Solves for 5-year annual earnings growth $g \in [-0.25, +0.65]$ via 32-step binary search:
+For example, if a stock trades at a high P/E that implies **24%/yr** growth, and the company is actually growing **12%/yr**, it's priced for perfection. If it implies **15%/yr** and the company is growing **25%/yr**, you have a nice margin of safety.
+
+<details>
+<summary><strong>Exact formula (<code>quant_brain.py</code>)</strong></summary>
+
+Uses a 32-step binary search to solve for $g \in [-0.25, +0.65]$:
 
 $$\text{Fair P/E}(g) = \sum_{t=1}^{5} \frac{0.25 \cdot (1+g)^t}{(1+r)^t} + \frac{18.0 \cdot (1+g)^5}{(1+r)^5}$$
 
-- Defaults: discount rate $r = 12\%$, reinvestment-adjusted payout $= 25\%$, terminal multiple $= 18\times$.
-- **Growth Edge** $= \text{observed\_growth} - \text{implied\_growth\_5y}$.
-- **Labels:**
+- Discount rate $r = 12\%$, cash payout ratio $= 25\%$, terminal exit multiple $= 18\times$.
+- **Growth Edge** $= \text{observed growth} - \text{implied 5Y growth}$.
+- Labels:
   - Edge $\ge +5\%$: `Mispriced Compounder`
-  - Edge $\in [-5\%, +5\%)$: `Fairly Priced Growth`
-  - Edge $\in [-12\%, -5\%)$: `Premium — Needs Execution`
+  - Edge $-5\%$ to $+5\%$: `Fairly Priced Growth`
+  - Edge $-12\%$ to $-5\%$: `Premium — Needs Execution`
   - Edge $< -12\%$ (or P/E $> 85\times$ with growth $< 28\%$): `Priced for Perfection`
   - ETFs: `Index / Commodity ETF`
 
+</details>
+
 ---
 
-## 3. Forensic Hygiene & Permanent-Loss Scanner (`quant_brain.py`)
+## 3. Forensic Hygiene Check (0 to 100)
 
-**Plain English:** Starts every stock at `100 / 100` and deducts points for classic Indian-market wealth-destroyer red flags (ETFs default to `95 / Clean`).
+**Simple idea:** Good earnings don't mean much if the cash isn't actually hitting the bank or the company is drowning in debt. Every stock starts at **100**, and points are knocked off for common red flags in Indian markets. (ETFs default to **95 / Clean**.)
 
-| Red Flag Trigger | Deduction | Skipped for Banks/NBFCs? |
+| Red flag | Points off | Applies to banks/NBFCs? |
 | --- | --- | --- |
-| Negative ROCE (`< 0%`) or ROE (`< -5%`) | `-22` | No |
-| Negative Operating Margin (`< 0%`) | `-18` | Yes |
-| Poor Cash Conversion (`CFO/PAT < 0.40x` / `< 0.65x`) | `-30` / `-12` | Yes |
-| High Leverage (`D/E > 1.8x` / `> 1.0x`) | `-25` / `-10` | Yes |
-| Promoter Stake Decline (`QoQ < -2.5%`) | `-15` | No |
-| High Promoter Pledge (`> 15%`) | `-25` | No |
-| Falling Knife (`> 35%` off 52W high **and** EPS growth `< 0%`) | `-28` | No |
-| Deep Pullback (`> 35%` off 52W high, positive EPS growth) | `-10` | No |
-| Extreme Valuation (`P/E > 90x` and EPS growth `< 22%`) | `-18` | No |
-| Illiquid (`0 < ADV < ₹25L/day`) | Applied penalty | No |
+| Negative ROCE (`< 0%`) or ROE (`< -5%`) | `-22` | Yes |
+| Negative operating margin (`< 0%`) | `-18` | No |
+| Weak cash flow vs profit (`CFO/PAT < 0.40x` / `< 0.65x`) | `-30` / `-12` | No |
+| Heavy debt (`Debt/Equity > 1.8x` / `> 1.0x`) | `-25` / `-10` | No |
+| Promoters trimming stake (`QoQ < -2.5%`) | `-15` | Yes |
+| High promoter pledge (`> 15%`) | `-25` | Yes |
+| Falling knife (`> 35%` below 52W high **and** falling EPS) | `-28` | Yes |
+| Deep dip (`> 35%` below 52W high, EPS still growing) | `-10` | Yes |
+| Sky-high P/E (`> 90x` with EPS growth `< 22%`) | `-18` | Yes |
+| Very low daily trading volume (`< ₹25L/day`) | Penalty applied | Yes |
 
 ---
 
-## 4. Technical & Trend Analysis Engine (`technicals.py`)
+## 4. Technical & Chart Check (`technicals.py`)
 
-**Plain English:** Pure NumPy engine (`< 1 ms` per stock, zero `NaN`/`Inf`) that tells you whether a stock is in a healthy uptrend, extended, basing, or falling — so you don't buy a great business at a terrible chart point.
+**Simple idea:** Even a fantastic company can be painful to buy if it's already falling hard or way too stretched. This pure NumPy module reads daily prices and volumes (in under 1 millisecond per stock) to give you a plain-English timing read:
 
-- **Weinstein / Minervini Stage Classification:** `Stage 1` (Basing), `Stage 2` (Advancing Uptrend), `Stage 3` (Topping / Distribution), `Stage 4` (Declining Downtrend).
-- **Wilder RSI (14):** Smoothed average gain/loss momentum oscillator (Zones: `< 30` Oversold, `> 75` Overbought).
-- **MACD (12, 26, 9):** EMA-12 minus EMA-26 signal crossovers and histogram state.
-- **Moving Averages:** SMA 20 / 50 / 150 / 200 alignment + 200-DMA rising check + % distance from 50-DMA and 52W high.
-- **Institutional Volume Signal:** 20-day Up-Volume / Down-Volume ratio (`Institutional Accumulation` vs `Distribution`).
-- **Bollinger Band VCP Squeeze:** Flags tight volatility contraction before potential breakout.
-- **Actionable Levels:** Support floor, 52W resistance, and **2×ATR trailing stop** risk guide.
-
----
-
-## 5. Multi-Horizon Probabilistic Return Outlook (`outlook.py`)
-
-**Plain English:** Generates realistic **Worst (10th pct) · Likely (median) · Best (90th pct)** return ranges and **Chance of Gain** across `1M`, `3M`, `6M`, `1Y`, and `3Y`. Short horizons feel recent momentum; long horizons are dominated by fundamentals and growth uncertainty.
-
-**Exact Log-Normal Model:**
-- Trading days: `1M = 21`, `3M = 63`, `6M = 126`, `1Y = 252`, `3Y = 756`.
-- Annualized volatility $\sigma$: shrunk `60%` realized 252d vol + `40%` norm (`28%` stocks, `16%` ETFs), clamped to `[8%, 85%]`.
-- Short-horizon momentum tilt from 63d return (capped at $\pm 15\%$), weighted by `{"1M": 1.0, "3M": 0.8, "6M": 0.5, "1Y": 0.25, "3Y": 0.0}`.
-- Total log-horizon spread blends realized $\sigma\sqrt{T}$ with empirical rolling dispersion (for $\le 6\text{M}$) plus fundamental growth uncertainty (`±6%/yr`):
-
-$$\text{sd}_T = \sqrt{\sigma_T^2 + (0.06 \cdot T)^2}, \quad \text{Bear/Bull} = e^{\text{centre} \mp 1.2816 \cdot \text{sd}_T} - 1$$
-
-- Chance of Gain: $\Phi(\text{centre} / \text{sd}_T)$ via `math.erf`.
+- **Stage 1–4 Trend:** `Stage 1` Basing (resting), `Stage 2` Healthy uptrend, `Stage 3` Topping out, `Stage 4` Downtrend.
+- **RSI (14):** Measures whether buyers or sellers are getting tired (below `30` = oversold, above `75` = overbought).
+- **MACD (12, 26, 9):** Spots momentum speeding up or slowing down.
+- **Moving Averages (SMA 20 / 50 / 150 / 200):** Checks whether price is comfortably above key trend lines and whether the 200-day average is rising.
+- **Up/Down Volume Ratio (20d):** Tells you whether big money is quietly buying on green days (`Institutional Accumulation`) or selling on red days (`Distribution`).
+- **VCP Squeeze:** Flags tight price coils that often come before a bigger move.
+- **Key Price Levels:** Nearest support floor, 52-week high, and a **2×ATR trailing stop** guide for risk management.
 
 ---
 
-## 6. After-Tax Switch Engine, FIFO Tax & Groww Charges (`switch_engine.py`, `lots.py`, `fees.py`, `tax.py`)
+## 5. Return Outlook Ranges: Worst, Likely & Best (`outlook.py`)
 
-**Plain English:** Switching a healthy stock costs **real money upfront** (immediate tax + brokerage + STT + DP fee + slippage). The engine only recommends `SWITCH` if the replacement still beats keeping your current stock **after paying every rupee of friction and clearing your hurdle rate** over your active window (`3M`, `6M`, `1Y`, or `3Y`).
+**Simple idea:** Nobody can predict an exact stock price, so we show a realistic range across **1M, 3M, 6M, 1Y, and 3Y**:
+- **Worst** = 10th percentile (a rough patch, though not the absolute worst day imaginable).
+- **Likely** = the middle estimate.
+- **Best** = 90th percentile (a strong run).
+- **Chance of Gain** = rough odds of finishing above 0%.
 
-### Decision Hierarchy
-1. **Broken Thesis / High Ruin Risk:** Emit `SELL` (or `SWITCH` to best clean replacement) immediately on merit.
-2. **60-Day LTCG Cliff Guard:** If a profitable FIFO lot turns LTCG within `≤ ltcg_cliff_guard_days` (default **60 days**) and saves `≥ ₹500` in tax without urgent thesis danger, emit `WAIT_FOR_LTCG` with exact unlock date and rupees saved.
-3. **Healthy Holding vs Challenger:** Compare exact terminal after-tax wealth at $T \in \{0.25, 0.5, 1.0, 3.0\}$ years (incumbent exit tax evaluated per FIFO lot at $t = T$; challenger taxed at `STCG` for `<1Y` and `LTCG` for `≥1Y`). Emit `SWITCH` only if it clears the user's `long_term_hurdle_cagr` (default `+4.5%/yr`).
+Over **1–3 months**, recent momentum nudges the center up or down. Over **3 years**, momentum fades out and business growth + uncertainty about that estimate take over.
 
-### Indian Equity Delivery Tax Defaults (UI-Editable)
-| Parameter | Default | Notes |
+<details>
+<summary><strong>Exact log-normal math</strong></summary>
+
+- Trading days used: `1M = 21`, `3M = 63`, `6M = 126`, `1Y = 252`, `3Y = 756`.
+- Annual volatility $\sigma$: `60%` stock's own 1Y realized vol + `40%` market norm (`28%` stocks / `16%` ETFs), kept between `8%` and `85%`.
+- Momentum tilt: based on 63-day return (capped at $\pm 15\%$), weighted `{"1M": 1.0, "3M": 0.8, "6M": 0.5, "1Y": 0.25, "3Y": 0.0}`.
+- Spread adds fundamental uncertainty of `±6%/yr`:
+
+$$\text{sd}_T = \sqrt{\sigma_T^2 + (0.06 \cdot T)^2}, \quad \text{Bear / Bull} = e^{\text{centre} \mp 1.2816 \cdot \text{sd}_T} - 1$$
+
+- Chance of gain $= \Phi(\text{centre} / \text{sd}_T)$ using `math.erf`.
+
+</details>
+
+---
+
+## 6. After-Tax Switch Math, Taxes & Groww Fees
+
+**Simple idea:** Selling a good stock triggers tax and fees *today*. That means any replacement stock starts behind and has to earn back that cost — *plus* beat your hurdle rate (default **+4.5%/yr**) — before switching makes sense.
+
+### How It Decides
+1. **If the business is broken** (or permanent-loss risk is high), it tells you to `SELL` or `SWITCH` right away.
+2. **60-Day LTCG Wait Guard:** If selling a profitable lot would trigger 20% short-term tax today, but waiting **≤ 60 days** drops it to 12.5% long-term tax (saving at least **₹500**), it emits `WAIT_FOR_LTCG` with the unlock date and exact savings.
+3. **If the holding is healthy:** Compares after-tax ending wealth at your chosen window (`3M`, `6M`, `1Y`, or `3Y`). It only says `SWITCH` if the challenger wins after paying every rupee of tax, brokerage, DP fee, and slippage — and clears your hurdle.
+
+### Default Tax Rates (Editable in Settings)
+- **STCG (held ≤ 365 days):** `20.0%` + `4%` cess.
+- **LTCG (held > 365 days, equity-qualified):** `12.5%` + `4%` cess, with the **₹1,25,000** annual exemption applied automatically across your financial year.
+- **Non-equity ETFs (Gold, Silver, International):** Taxed at STCG/slab assumption (`equity_tax_qualified=False`).
+
+### Groww Equity Delivery Fee Estimate (`fees.py`)
+| Fee | How it's calculated | Charged on |
 | --- | --- | --- |
-| **STCG Rate** | `20.0%` | Holding period ≤ 365 days |
-| **LTCG Rate** | `12.5%` | Holding period > 365 days (equity-qualified) |
-| **Health & Education Cess** | `4.0%` | Applied on tax payable (`× 1.04`) |
-| **Annual LTCG Exemption** | `₹1,25,000` | Consumed FIFO across FY realized + simulated sales |
-| **Non-Equity ETFs (Gold/Silver/International)** | Slab / STCG | Flagged via `equity_tax_qualified=False` |
-
-### Itemized Groww Equity Delivery Fee Model (`fees.py`)
-| Component | Default Formula | Side |
-| --- | --- | --- |
-| **Brokerage** | `min(₹20, 0.10% × notional)` | Buy & Sell |
-| **STT** | `0.10% × notional` | Buy & Sell |
-| **Stamp Duty** | `0.015% × notional` | Buy only |
-| **Exchange Charge** | `0.00297% × notional` | Buy & Sell |
-| **SEBI Fee** | `0.0001% × notional` | Buy & Sell |
-| **DP Charge** | `₹16.50` per sell ISIN | Sell only |
-| **GST** | `18% × (brokerage + exchange + SEBI + DP)` | Buy & Sell |
-| **Market-Impact Slippage** | `base_bps + 50 × √(notional / ADV)` | Buy & Sell |
+| Brokerage | `min(₹20, 0.10% × trade value)` | Buy & Sell |
+| STT | `0.10% × trade value` | Buy & Sell |
+| Stamp Duty | `0.015% × trade value` | Buy only |
+| Exchange Fee | `0.00297% × trade value` | Buy & Sell |
+| SEBI Fee | `0.0001% × trade value` | Buy & Sell |
+| DP Charge | `₹16.50` per stock sold | Sell only |
+| GST | `18% × (brokerage + exchange + SEBI + DP)` | Buy & Sell |
+| Slippage | `base bps + 50 × √(order size / daily volume)` | Buy & Sell |
 
 ---
 
-## 7. Two-Stage Market Finder Scoring (`market_finder.py`)
+## 7. How Market Finder Ranks the Whole Market (`market_finder.py`)
 
-1. **Stage 1 — Fast Price Scan (Free, Cached):** Fetches NSE Nifty 500 CSV + strategic ETFs + watchlist; pulls daily Yahoo Chart history; filters out no-data, `<120d` history, stale quotes (`>10d`), and illiquid names.
-2. **Stage 2 — Deep Shortlist & Fundamentals:** Pulls Screener.in fundamentals + Google News RSS only for the shortlist; computes Technicals, Reverse-DCF, Forensic Hygiene, and Outlooks.
-3. **Horizon-Weighted Percentile Ranking:**
+Scanning all ~500 Nifty stocks with fundamental scraping every time would be slow, so it works in two quick passes:
 
-| Horizon | Strategy Focus | Exit Tax | Weights (`base` / `sharpe` / `quant` / `pre`) |
+1. **Pass 1 (fast price scan):** Downloads cached daily price history for Nifty 500 + strategic ETFs + your watchlist. Drops anything with no data, `<120` trading days of history, stale quotes (`>10` days old), or poor liquidity.
+2. **Pass 2 (deep check on finalists):** Fetches Screener financials and Google News RSS only for the shortlist, then scores them using weights tailored to your timeframe:
+
+| Window | Focus | Exit tax assumed | Weights (`Expected Return` / `Risk-Adjusted` / `Quality` / `Momentum`) |
 | --- | --- | --- | --- |
-| **3M** | Short-Term Momentum & Trend | STCG | `25%` / `30%` / `10%` / `35%` |
-| **6M** | Swing Momentum & Earnings Accel | STCG | `30%` / `25%` / `20%` / `25%` |
-| **1Y** | 1-Year GARP (Growth & Valuation) | LTCG | `35%` / `25%` / `25%` / `15%` |
-| **3Y** | 3-Year High-ROCE Compounders | LTCG | Fundamental durability & Reverse-DCF focus |
+| **3M** | Short-term trend & breakouts | STCG | `25%` / `30%` / `10%` / `35%` |
+| **6M** | Swing trend + earnings speedup | STCG | `30%` / `25%` / `20%` / `25%` |
+| **1Y** | Growth at a fair price (GARP) | LTCG | `35%` / `25%` / `25%` / `15%` |
+| **3Y** | Durable high-ROCE compounders | LTCG | Long-term quality & Reverse-DCF focus |
 
-- Sector concentration cap prevents all top picks from piling into a single sector; `Avoid Trap` verdicts from Gemini are hard-excluded from Swap Report replacements.
+It also caps how many picks can come from the same sector and automatically excludes anything Gemini labels **`Avoid Trap`** from swap suggestions.
