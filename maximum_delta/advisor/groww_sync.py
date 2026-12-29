@@ -8,7 +8,7 @@ Guarantees:
    your FIFO ledger cleanly, and verify open Advisor Action Plan tickets that you executed manually!
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import logging
 from ..broker import GrowwBroker
 from ..db import append, latest, records, stamp

@@ -31,11 +31,6 @@ def _tax_cfg(cfg: AdvisorSettings):
     )
 
 
-def _exit_lt_rate(equity_tax_qualified: bool, cfg: AdvisorSettings) -> float:
-    base = cfg.ltcg_rate if equity_tax_qualified else cfg.stcg_rate
-    return float(base * (1.0 + cfg.cess_rate))
-
-
 def _horizon_checkpoints(horizon_key: str, years: float) -> list[tuple[str, float]]:
     if horizon_key == "3M":
         return [("Now", 0.0), ("1M", 1.0 / 12.0), ("2M", 2.0 / 12.0), ("3M", 0.25)]

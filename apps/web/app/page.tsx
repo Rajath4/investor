@@ -42,13 +42,6 @@ import { EngineModeBadge } from "../components/v2/EngineModeBadge";
 
 type WorkspaceTab = "desk" | "finder" | "audit" | "advisor" | "wealth";
 
-const HORIZON_NAMES: Record<HorizonWindow, string> = {
-  "3M": "3 Months",
-  "6M": "6 Months",
-  "1Y": "1 Year",
-  "3Y": "3 Years",
-};
-
 const WORKSPACES: { id: WorkspaceTab; label: string; icon: any }[] = [
   { id: "desk", label: "Portfolio", icon: LayoutDashboard },
   { id: "finder", label: "Market Finder", icon: Compass },

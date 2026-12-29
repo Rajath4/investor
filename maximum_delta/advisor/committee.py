@@ -23,7 +23,7 @@ import httpx
 from pydantic import BaseModel, Field
 from typing import Literal
 
-from ..db import append, digest, latest, records, stamp
+from ..db import append, records, stamp
 from .settings_store import AdvisorSettings, horizon_spec, resolve_secret
 
 logger = logging.getLogger("maximum_delta.advisor.committee")

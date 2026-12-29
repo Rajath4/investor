@@ -18,7 +18,7 @@ from uuid import uuid4
 import httpx
 import numpy as np
 
-from ..db import append, latest, records, stamp
+from ..db import append, latest, stamp
 from ..fees import trade_charges
 from ..lots import simulate_sale_tax
 from ..market import features as price_features

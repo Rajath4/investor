@@ -3,7 +3,7 @@
 Scans all tracked NSE/BSE equities and ETFs locally at ₹0 cost with zero LLM hallucination.
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime
 import math
 import numpy as np
 
@@ -622,13 +622,6 @@ def scan_universe(session, cutoff: str | None = None) -> list[dict]:
         is_etf = item["instrument_type"] == "etf"
         rel_60 = (vals.get("return_60d") or 0.0) - med_60
         vals["relative_strength_60d"] = round(rel_60, 4)
-
-        obs_g_parts = [
-            vals[k]
-            for k in ("eps_growth", "profit_cagr_3y", "revenue_growth", "sales_cagr_3y")
-            if isinstance(vals.get(k), (int, float))
-        ]
-        obs_g = float(np.median(obs_g_parts)) if obs_g_parts else None
 
         item_bars = item.pop("_bars", None)
         built = build_profile(item["symbol"], item, vals, rel_60, bars=item_bars)

@@ -1,37 +1,13 @@
-"""Zero-cost Indian public market data helpers with local disk caching.
+"""Zero-cost Indian public market data helpers.
 
-Supports official NSE daily Bhavcopy CSV parsing, corporate-action CSV parsing,
-and Nifty TRI benchmark CSV ingestion. Disk cache lives under `./data/cache/` so
-repeated runs cost zero bandwidth.
+Supports official NSE daily Bhavcopy CSV parsing and Nifty TRI benchmark CSV ingestion.
 """
 
 import csv
 from datetime import datetime, timezone
-import hashlib
 from io import StringIO
-from pathlib import Path
-import httpx
 from .db import records
 from .market import ingest
-
-CACHE_DIR = Path(__file__).resolve().parents[1] / "data" / "cache"
-
-
-def _cache_get(url: str, ttl_seconds: int = 86400) -> bytes | None:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha256(url.encode()).hexdigest()
-    path = CACHE_DIR / f"{key}.cache"
-    if path.exists():
-        age = datetime.now(timezone.utc).timestamp() - path.stat().st_mtime
-        if age < ttl_seconds:
-            return path.read_bytes()
-    return None
-
-
-def _cache_put(url: str, data: bytes):
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha256(url.encode()).hexdigest()
-    (CACHE_DIR / f"{key}.cache").write_bytes(data)
 
 
 def parse_bhavcopy_csv(csv_text: str, tracked_symbols: set[str] | None = None, source: str = "NSE Bhavcopy") -> list[dict]:
@@ -96,24 +72,6 @@ def import_bhavcopy(session, csv_text: str, only_tracked: bool = True, source: s
         return {"imported": 0, "matched_rows": 0, "note": "No matching tracked NSE EQ symbols found in file."}
     imported = ingest(session, rows)
     return {"imported": len(imported), "matched_rows": len(rows)}
-
-
-def fetch_url_cached(url: str, headers: dict | None = None, ttl_seconds: int = 86400) -> bytes:
-    cached = _cache_get(url, ttl_seconds=ttl_seconds)
-    if cached is not None:
-        return cached
-    req_headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; MaximumDelta/0.1; local-personal-tool)",
-        "Accept": "text/csv,application/json,*/*",
-    }
-    if headers:
-        req_headers.update(headers)
-    with httpx.Client(timeout=20, follow_redirects=True) as client:
-        resp = client.get(url, headers=req_headers)
-        resp.raise_for_status()
-        data = resp.content
-    _cache_put(url, data)
-    return data
 
 
 def import_benchmark_tri_csv(session, csv_text: str, symbol: str = "NIFTY500TRI", source: str = "NSE Indices TRI") -> dict:

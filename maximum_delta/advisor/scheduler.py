@@ -7,7 +7,7 @@ Designed for an investor who runs the app on demand (not necessarily 24x7):
   or automatic catch-up.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import logging
 import platform
 import subprocess

@@ -92,10 +92,6 @@ class Policy(BaseModel):
         return self
 
 
-def policy_dict(policy):
-    return policy.model_dump() if isinstance(policy, Policy) else Policy(**policy).model_dump()
-
-
 def active_policy(session, cutoff=None):
     row = latest(session, "policy", "active", cutoff)
     if not row:
