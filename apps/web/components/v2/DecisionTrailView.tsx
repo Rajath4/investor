@@ -227,11 +227,16 @@ export function DecisionTrailView({
 
   useEffect(() => {
     if (!inspectAgent) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setInspectAgent(null);
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
   }, [inspectAgent]);
 
   const loadTrail = useCallback(async () => {
@@ -240,23 +245,18 @@ export function DecisionTrailView({
       const res = await v2Request<AuditTrailPayload>("audit-trail");
       setData(res);
       setError("");
-      if (!expandedPick && res.market_finder?.picks_audit?.[0]) {
-        setExpandedPick(res.market_finder.picks_audit[0].symbol);
-      }
-      if (!expandedStock && res.portfolio_review?.stock_trails?.[0]) {
-        setExpandedStock(res.portfolio_review.stock_trails[0].symbol);
-      }
+      setExpandedPick((prev) => prev ?? res.market_finder?.picks_audit?.[0]?.symbol ?? null);
+      setExpandedStock((prev) => prev ?? res.portfolio_review?.stock_trails?.[0]?.symbol ?? null);
     } catch (e: any) {
       setError(e.message || "Could not load decision trail");
     } finally {
       setLoading(false);
     }
-  }, [expandedPick, expandedStock]);
+  }, []);
 
   useEffect(() => {
     loadTrail();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overview.settings.investment_horizon, overview.active_review?.id]);
+  }, [loadTrail, overview.settings.investment_horizon, overview.active_review?.id]);
 
   const mf = data?.market_finder;
   const pr = data?.portfolio_review;

@@ -32,8 +32,12 @@ router = APIRouter(prefix="/api", tags=["extended"])
 
 def _session():
     with Session() as session:
-        yield session
-        session.commit()
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
 
 
 class Strict(BaseModel):

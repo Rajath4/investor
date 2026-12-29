@@ -64,11 +64,14 @@ export function StockDossierDrawer({
   const [modelOverride, setModelOverride] = useState("");
   const [thinkingOverride, setThinkingOverride] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
   useEffect(() => {
     if (!symbol) return;
     setTab(initialTab || "outlook");
+    setData(null);
     setError("");
+    setNotice("");
     setLoading(true);
     v2Request<StockDossierPayload>(`stocks/${encodeURIComponent(symbol)}`)
       .then(setData)
@@ -78,11 +81,16 @@ export function StockDossierDrawer({
 
   useEffect(() => {
     if (!symbol) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
   }, [symbol, onClose]);
 
   if (!symbol) return null;
@@ -90,6 +98,7 @@ export function StockDossierDrawer({
   const runDeepDive = async () => {
     setRefreshing(true);
     setError("");
+    setNotice("");
     try {
       await v2Request(`stocks/${encodeURIComponent(symbol)}/deep-dive`, {
         method: "POST",
@@ -102,6 +111,7 @@ export function StockDossierDrawer({
         `stocks/${encodeURIComponent(symbol)}`,
       );
       setData(updated);
+      setNotice("Fresh AI analysis complete — outlook and decision trail updated.");
       onUpdated();
     } catch (e: any) {
       setError(e.message || "Deep-dive failed");
@@ -298,6 +308,15 @@ export function StockDossierDrawer({
           {error && (
             <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-800">
               {error}
+            </div>
+          )}
+
+          {notice && (
+            <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-900">
+              <span>{notice}</span>
+              <button type="button" onClick={() => setNotice("")} aria-label="Dismiss notice">
+                <X size={14} />
+              </button>
             </div>
           )}
 
@@ -687,6 +706,12 @@ export function StockDossierDrawer({
                         <div className="h-[210px] w-full">
                           <ResponsiveContainer width="100%" height="100%">
                             <AreaChart data={data.prices}>
+                              <defs>
+                                <linearGradient id="priceFill" x1="0" y1="0" x2="0" y2="1">
+                                  <stop offset="5%" stopColor="#059669" stopOpacity={0.28} />
+                                  <stop offset="95%" stopColor="#059669" stopOpacity={0.02} />
+                                </linearGradient>
+                              </defs>
                               <CartesianGrid vertical={false} stroke="#f1f5f9" />
                               <XAxis
                                 dataKey="date"
@@ -696,7 +721,8 @@ export function StockDossierDrawer({
                               <YAxis
                                 domain={["auto", "auto"]}
                                 tick={{ fontSize: 11 }}
-                                width={60}
+                                tickFormatter={(v) => formatINR(Number(v), true)}
+                                width={66}
                               />
                               <Tooltip
                                 formatter={(v: any) => formatINR(Number(v))}
@@ -705,7 +731,7 @@ export function StockDossierDrawer({
                                 dataKey="close"
                                 name="Price"
                                 stroke="#059669"
-                                fill="#d1fae5"
+                                fill="url(#priceFill)"
                                 strokeWidth={2}
                               />
                             </AreaChart>

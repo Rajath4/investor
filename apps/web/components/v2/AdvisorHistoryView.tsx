@@ -240,7 +240,7 @@ export function AdvisorHistoryView({
                       Portfolio Q&amp;A Advisor
                     </span>
                     <EngineModeBadge
-                      mode={t.mode === "local" ? "deterministic" : "ai"}
+                      mode={!t.mode || t.mode.includes("local") ? "deterministic" : "ai"}
                       compact
                     />
                   </span>

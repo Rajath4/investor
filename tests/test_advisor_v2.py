@@ -954,3 +954,108 @@ def test_audit_trail_and_stock_decision_trail_endpoints(session):
         assert trail["committee_steps"][0]["stage"] == 1
         assert trail["committee_steps"][4]["stage"] == 5
         assert all(s["mandate"] and isinstance(s["inputs_used"], list) for s in trail["committee_steps"])
+
+
+def test_audit_fixes_origin_csrf_cost_basis_and_chat_telemetry(session, monkeypatch):
+    from maximum_delta.advisor.chat_agent import ask_personal_advisor
+
+    # 1. Spoofed loopback origin must be rejected on writes, legitimate loopback allowed
+    monkeypatch.setattr("apps.api.routers.advisor.Session", lambda: session)
+    with TestClient(app) as client:
+        for bad_origin in (
+            "http://localhost:80.evil.com",
+            "http://localhost.evil.com:3000",
+            "http://127.0.0.1:80.evil.com",
+            "http://user@localhost:3000",
+        ):
+            r_evil = client.put(
+                "/api/v2/settings",
+                headers={"origin": bad_origin},
+                json={"preferred_focus_stocks": 8},
+            )
+            assert r_evil.status_code == 403, f"Expected 403 for {bad_origin}"
+
+        r_ok_lh = client.put(
+            "/api/v2/settings",
+            headers={"origin": "http://localhost:3000"},
+            json={"preferred_focus_stocks": 8},
+        )
+        assert r_ok_lh.status_code == 200
+
+        r_ok_ip = client.put(
+            "/api/v2/settings",
+            headers={"origin": "http://127.0.0.1:3000"},
+            json={"preferred_focus_stocks": 8},
+        )
+        assert r_ok_ip.status_code == 200
+
+    # 2. Exact portfolio.cost_basis is exposed in build_overview_payload
+    sym = ensure_instrument(session, "NSE:CBCO", company_name="Cost Basis Co", sector="IT")
+    now_dt = datetime.now(timezone.utc)
+    add_transaction(
+        session,
+        {
+            "reference": "cb-cap-1",
+            "type": "contribution",
+            "symbol": "",
+            "timestamp": (now_dt - timedelta(days=10)).isoformat(),
+            "amount": 100000.0,
+            "quantity": 0.0,
+            "price": 0.0,
+            "fee": 0.0,
+            "ratio": 1.0,
+        },
+    )
+    add_transaction(
+        session,
+        {
+            "reference": "cb-buy-1",
+            "type": "buy",
+            "symbol": sym,
+            "timestamp": (now_dt - timedelta(days=5)).isoformat(),
+            "amount": 0.0,
+            "quantity": 20.0,
+            "price": 1000.0,
+            "fee": 50.0,
+            "ratio": 1.0,
+        },
+    )
+    _seed_bars(session, sym, 1200.0, 0.001, days=30)
+    ov = build_overview_payload(session)
+    assert abs(ov["portfolio"]["cost_basis"] - 20050.0) < 1.0
+
+    # 3. Chat fallback telemetry propagation (deterministic local + Gemini fallback)
+    monkeypatch.setenv("ADVISOR_DISABLE_AI", "1")
+    local_chat = ask_personal_advisor(session, "Status?")
+    assert local_chat["mode"] == "deterministic_local"
+    assert local_chat["fallback_used"] is False
+
+    monkeypatch.delenv("ADVISOR_DISABLE_AI", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-fb")
+
+    def _chat_fb_handler(request: httpx.Request) -> httpx.Response:
+        if "gemini-4-carbon" in str(request.url):
+            return httpx.Response(429, json={"error": {"message": "Quota exceeded"}})
+        reply = {
+            "answer_markdown": "Fallback answer.",
+            "key_takeaways": [],
+            "follow_up_questions": [],
+        }
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": json.dumps(reply)}]}}],
+                "usageMetadata": {"promptTokenCount": 40, "candidatesTokenCount": 15},
+            },
+        )
+
+    fb_chat = ask_personal_advisor(
+        session,
+        "Status?",
+        model_override="gemini-4-carbon",
+        transport=httpx.MockTransport(_chat_fb_handler),
+    )
+    assert fb_chat["requested_model"] == "gemini-4-carbon"
+    assert fb_chat["fallback_used"] is True
+    assert "429" in (fb_chat["fallback_reason"] or "")
+    assert fb_chat["mode"].startswith("gemini (")

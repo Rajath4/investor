@@ -38,6 +38,7 @@ export function WealthTaxView({
   const [csvFileName, setCsvFileName] = useState("");
   const [preview, setPreview] = useState<any | null>(null);
   const [csvMsg, setCsvMsg] = useState("");
+  const [csvMsgTone, setCsvMsgTone] = useState<"ok" | "error">("ok");
   const [csvBusy, setCsvBusy] = useState(false);
 
   // Manual Entry State
@@ -47,6 +48,7 @@ export function WealthTaxView({
   >("contribution");
   const [txBusy, setTxBusy] = useState(false);
   const [txMsg, setTxMsg] = useState("");
+  const [txMsgTone, setTxMsgTone] = useState<"ok" | "error">("ok");
 
   const stcgHoldings = (overview.portfolio.holdings || []).filter(
     (h) =>
@@ -67,6 +69,7 @@ export function WealthTaxView({
   const previewCsv = async () => {
     setCsvBusy(true);
     setCsvMsg("");
+    setCsvMsgTone("ok");
     try {
       const res = await v2Request("api/import/groww-csv", {
         method: "POST",
@@ -74,6 +77,7 @@ export function WealthTaxView({
       });
       setPreview(res);
     } catch (e: any) {
+      setCsvMsgTone("error");
       setCsvMsg(e.message || "CSV preview failed");
     } finally {
       setCsvBusy(false);
@@ -83,11 +87,13 @@ export function WealthTaxView({
   const commitCsv = async () => {
     setCsvBusy(true);
     setCsvMsg("");
+    setCsvMsgTone("ok");
     try {
       const res = await v2Request<any>("api/import/groww-csv", {
         method: "POST",
         body: { csv_text: csvText, dry_run: false, auto_fund_opening: true },
       });
+      setCsvMsgTone("ok");
       setCsvMsg(
         `Imported ${res.committed} trade(s) and ${res.instruments_added} new security(ies).`,
       );
@@ -96,6 +102,7 @@ export function WealthTaxView({
       setCsvFileName("");
       await onRefresh();
     } catch (e: any) {
+      setCsvMsgTone("error");
       setCsvMsg(e.message || "CSV import failed");
     } finally {
       setCsvBusy(false);
@@ -110,12 +117,17 @@ export function WealthTaxView({
     const canon = rawSym ? (rawSym.includes(":") ? rawSym : `NSE:${rawSym}`) : "";
     setTxBusy(true);
     setTxMsg("");
+    setTxMsgTone("ok");
     try {
       if (canon && (type === "buy" || type === "sell")) {
-        await v2Request("watchlist", {
-          method: "POST",
-          body: { symbol: canon, action: "add" },
-        });
+        try {
+          await v2Request("watchlist", {
+            method: "POST",
+            body: { symbol: canon, action: "add" },
+          });
+        } catch {
+          // Optional watchlist sync must never block manual transaction recording
+        }
       }
       await v2Request("api/transactions", {
         method: "POST",
@@ -131,10 +143,12 @@ export function WealthTaxView({
           ratio: 1,
         },
       });
+      setTxMsgTone("ok");
       setTxMsg("Transaction recorded.");
       setTxOpen(false);
       await onRefresh();
     } catch (err: any) {
+      setTxMsgTone("error");
       setTxMsg(err.message || "Could not record transaction");
     } finally {
       setTxBusy(false);
@@ -375,7 +389,46 @@ export function WealthTaxView({
               </button>
             )}
           </div>
-          {csvMsg && <p className="mt-2 text-xs font-medium text-emerald-700">{csvMsg}</p>}
+          {preview && (
+            <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs tabular-nums">
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-lg bg-white p-2 border border-slate-100">
+                  <div className="text-[10px] font-semibold uppercase text-slate-400">Trades</div>
+                  <div className="text-sm font-bold text-slate-900">
+                    {preview.counts?.trades ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-white p-2 border border-slate-100">
+                  <div className="text-[10px] font-semibold uppercase text-slate-400">Skipped</div>
+                  <div className="text-sm font-bold text-slate-600">
+                    {preview.counts?.duplicates_skipped ?? preview.counts?.skipped ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-white p-2 border border-slate-100">
+                  <div className="text-[10px] font-semibold uppercase text-slate-400">New Stocks</div>
+                  <div className="text-sm font-bold text-emerald-700">
+                    {preview.counts?.instruments ?? preview.instruments_added ?? 0}
+                  </div>
+                </div>
+              </div>
+              {Array.isArray(preview.warnings) && preview.warnings.length > 0 && (
+                <ul className="mt-2 space-y-0.5 text-[11px] text-amber-800">
+                  {preview.warnings.slice(0, 4).map((w: string, wi: number) => (
+                    <li key={wi}>• {w}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {csvMsg && (
+            <p
+              className={`mt-2 text-xs font-medium ${
+                csvMsgTone === "error" ? "text-rose-700" : "text-emerald-700"
+              }`}
+            >
+              {csvMsg}
+            </p>
+          )}
         </section>
 
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
@@ -448,9 +501,9 @@ export function WealthTaxView({
                   <input
                     name="amount"
                     type="number"
-                    min="0"
+                    min="1"
                     step="any"
-                    defaultValue="0"
+                    placeholder="e.g. 50000"
                     required
                     className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-900 tabular-nums"
                   />
@@ -480,9 +533,9 @@ export function WealthTaxView({
                     <input
                       name="quantity"
                       type="number"
-                      min="0"
+                      min="0.0001"
                       step="any"
-                      defaultValue="0"
+                      placeholder="e.g. 10"
                       required
                       className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-900 tabular-nums"
                     />
@@ -492,9 +545,9 @@ export function WealthTaxView({
                     <input
                       name="price"
                       type="number"
-                      min="0"
+                      min="0.0001"
                       step="any"
-                      defaultValue="0"
+                      placeholder="e.g. 1250"
                       required
                       className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-900 tabular-nums"
                     />
@@ -522,7 +575,15 @@ export function WealthTaxView({
               </button>
             </form>
           )}
-          {txMsg && <p className="mt-2 text-xs font-medium text-emerald-700">{txMsg}</p>}
+          {txMsg && (
+            <p
+              className={`mt-2 text-xs font-medium ${
+                txMsgTone === "error" ? "text-rose-700" : "text-emerald-700"
+              }`}
+            >
+              {txMsg}
+            </p>
+          )}
         </section>
       </div>
     </div>

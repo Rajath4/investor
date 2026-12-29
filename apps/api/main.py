@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 import json
 import logging
 from typing import Literal
+from urllib.parse import urlparse
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -90,14 +91,31 @@ app.add_middleware(
 @app.middleware("http")
 async def local_origin(request: Request, call_next):
     origin = request.headers.get("origin")
-    is_loopback_origin = bool(
-        origin
-        and (
-            origin.startswith("http://localhost:")
-            or origin.startswith("http://127.0.0.1:")
-            or origin == settings.web_origin
+    is_loopback_origin = False
+    if origin:
+        parsed = urlparse(origin)
+        try:
+            port = parsed.port
+            port_ok = port is None or (1 <= port <= 65535)
+        except ValueError:
+            port = None
+            port_ok = False
+        host = (parsed.hostname or "").lower()
+        expected_netloc = f"{host}:{port}" if port is not None else host
+        is_loopback_origin = (
+            origin == settings.web_origin
+            or (
+                port_ok
+                and parsed.scheme in ("http", "https")
+                and host in ("localhost", "127.0.0.1")
+                and parsed.username is None
+                and parsed.password is None
+                and parsed.netloc.lower() == expected_netloc
+                and not parsed.path
+                and not parsed.query
+                and not parsed.fragment
+            )
         )
-    )
     if (
         request.method not in ("GET", "HEAD", "OPTIONS")
         and origin
@@ -123,8 +141,12 @@ async def conflict(request, exc):
 
 def session_dependency():
     with Session() as session:
-        yield session
-        session.commit()
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
 
 
 class StrictModel(BaseModel):

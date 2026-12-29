@@ -2,6 +2,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   ArrowUpRight,
   CalendarClock,
   CheckCircle2,
@@ -66,6 +69,10 @@ export default function PersonalAdvisorApp() {
   const [holdingFilter, setHoldingFilter] = useState<"all" | "attention" | "strong">(
     "all",
   );
+  const [holdingSort, setHoldingSort] = useState<{
+    key: "value" | "pnl" | "outlook";
+    dir: "asc" | "desc";
+  }>({ key: "value", dir: "desc" });
   const [activeDossierSymbol, setActiveDossierSymbol] = useState<string | null>(
     null,
   );
@@ -283,13 +290,65 @@ export default function PersonalAdvisorApp() {
     return true;
   });
 
+  const toggleHoldingSort = (key: "value" | "pnl" | "outlook") => {
+    setHoldingSort((prev) =>
+      prev.key === key
+        ? { key, dir: prev.dir === "desc" ? "asc" : "desc" }
+        : { key, dir: "desc" },
+    );
+  };
+
+  const sortedHoldings = [...filteredHoldings].sort((a, b) => {
+    const mult = holdingSort.dir === "desc" ? -1 : 1;
+    if (holdingSort.key === "pnl") {
+      return mult * ((a.unrealized_pnl_pct ?? 0) - (b.unrealized_pnl_pct ?? 0));
+    }
+    if (holdingSort.key === "outlook") {
+      const aRow =
+        a.outlook?.rows?.find((r) => r.key === activeHorizon) ||
+        a.outlook?.rows?.find((r) => r.key === "1Y");
+      const bRow =
+        b.outlook?.rows?.find((r) => r.key === activeHorizon) ||
+        b.outlook?.rows?.find((r) => r.key === "1Y");
+      return mult * ((aRow?.base ?? -999) - (bRow?.base ?? -999));
+    }
+    return mult * ((a.market_value ?? 0) - (b.market_value ?? 0));
+  });
+
+  const renderSortIcon = (key: "value" | "pnl" | "outlook") => {
+    if (holdingSort.key !== key) {
+      return <ArrowUpDown size={11} className="inline opacity-40" />;
+    }
+    return holdingSort.dir === "desc" ? (
+      <ArrowDown size={11} className="inline text-emerald-600" />
+    ) : (
+      <ArrowUp size={11} className="inline text-emerald-600" />
+    );
+  };
+
   const anyMarkedExecutedPendingVerify = (rev?.actions || []).some(
     (a) => a.user_response?.status === "executed",
   );
 
+  const aiActiveInReview = Boolean(
+    rev &&
+      ((rev.ai_telemetry?.fresh_gemini_calls ?? 0) > 0 ||
+        (rev.ai_telemetry?.cache_hits_zero_cost ?? 0) > 0),
+  );
+
+  const visibleWatchdogAlerts = (overview.watchdog_alerts || []).filter(
+    (a) => !(a.category === "schedule" && rev && overview.schedule.is_due),
+  );
+
+  const pnlDenominator =
+    p.net_contributions > 0
+      ? p.net_contributions
+      : p.cost_basis && p.cost_basis > 0
+        ? p.cost_basis
+        : null;
   const pnlPct =
-    p.invested_value > 0 && p.investment_pnl != null
-      ? p.investment_pnl / (p.invested_value - (p.investment_pnl || 0))
+    p.investment_pnl != null && pnlDenominator != null
+      ? p.investment_pnl / pnlDenominator
       : null;
 
   return (
@@ -374,7 +433,8 @@ export default function PersonalAdvisorApp() {
               type="button"
               disabled={liveJob.active}
               onClick={handleSyncGroww}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-2xs hover:bg-slate-50"
+              aria-label="Sync Groww"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 shadow-2xs hover:bg-slate-50 sm:px-3.5"
             >
               <RefreshCw
                 size={14}
@@ -384,7 +444,8 @@ export default function PersonalAdvisorApp() {
                     : "text-slate-600"
                 }
               />
-              Sync Groww
+              <span className="sm:hidden">Sync</span>
+              <span className="hidden sm:inline">Sync Groww</span>
             </button>
 
             <button
@@ -409,7 +470,7 @@ export default function PersonalAdvisorApp() {
         </div>
 
         {/* Tablet/Mobile Navigation Strip */}
-        <div className="flex gap-1 overflow-x-auto border-t border-slate-100 bg-slate-50 px-4 py-2 lg:hidden">
+        <div className="flex items-center gap-1.5 overflow-x-auto border-t border-slate-100 bg-slate-50 px-4 py-2 lg:hidden">
           {WORKSPACES.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
@@ -425,6 +486,23 @@ export default function PersonalAdvisorApp() {
               {label}
             </button>
           ))}
+          <label className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-800 sm:hidden">
+            <CalendarClock size={12} className="text-slate-400" />
+            <select
+              aria-label="Mobile Calculation Window"
+              value={activeHorizon}
+              disabled={updatingHorizon}
+              onChange={(e) =>
+                handleHorizonChange(e.target.value as HorizonWindow)
+              }
+              className="bg-transparent text-xs font-bold text-slate-900 focus:outline-none"
+            >
+              <option value="3M">3M</option>
+              <option value="6M">6M</option>
+              <option value="1Y">1Y</option>
+              <option value="3Y">3Y</option>
+            </select>
+          </label>
         </div>
       </header>
 
@@ -489,7 +567,12 @@ export default function PersonalAdvisorApp() {
                   {p.initialized ? formatINR(p.capital) : "₹0"}
                 </div>
                 <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
-                  <span>Cost: {formatINR(Math.max(0, p.net_contributions - p.cash))}</span>
+                  <span>
+                    Cost:{" "}
+                    {formatINR(
+                      p.cost_basis ?? Math.max(0, p.net_contributions - p.cash),
+                    )}
+                  </span>
                   <span>
                     Synced {formatRelativeTime(overview.last_sync.synced_at)}
                   </span>
@@ -592,12 +675,7 @@ export default function PersonalAdvisorApp() {
                           Advisor Verdict
                         </span>
                         <EngineModeBadge
-                          mode={
-                            (rev.ai_telemetry?.fresh_gemini_calls ?? 0) > 0 ||
-                            (rev.ai_telemetry?.cache_hits_zero_cost ?? 0) > 0
-                              ? "hybrid"
-                              : "deterministic"
-                          }
+                          mode={aiActiveInReview ? "hybrid" : "deterministic"}
                           compact
                         />
                         <span className="text-xs text-slate-400">
@@ -649,14 +727,21 @@ export default function PersonalAdvisorApp() {
                         <span className="font-bold uppercase tracking-wider text-slate-400">
                           Roles Used:
                         </span>
-                        {[
-                          ["Groww FIFO Engine", "emerald"],
-                          ["Quant & Forensic Engine", "emerald"],
-                          ["Materiality Cache", "emerald"],
-                          ["3-Role Research Committee", "indigo"],
-                          ["CIO", "indigo"],
-                          ["After-Tax Switch Engine", "emerald"],
-                        ].map(([lbl, tone]) => (
+                        {(aiActiveInReview
+                          ? ([
+                              ["Groww FIFO Engine", "emerald"],
+                              ["Quant & Forensic Engine", "emerald"],
+                              ["Materiality Cache", "emerald"],
+                              ["3-Role Research Committee", "indigo"],
+                              ["CIO", "indigo"],
+                              ["After-Tax Switch Engine", "emerald"],
+                            ] as const)
+                          : ([
+                              ["Groww FIFO Engine", "emerald"],
+                              ["Quant & Forensic Engine", "emerald"],
+                              ["After-Tax Switch Engine", "emerald"],
+                            ] as const)
+                        ).map(([lbl, tone]) => (
                           <span
                             key={lbl}
                             className={`rounded-md border px-1.5 py-0.5 font-semibold ${
@@ -728,6 +813,48 @@ export default function PersonalAdvisorApp() {
               )}
             </section>
 
+            {/* WATCHDOG ALERTS STRIP */}
+            {visibleWatchdogAlerts.length > 0 && (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {visibleWatchdogAlerts.slice(0, 4).map((al, idx) => {
+                  const matchedHolding = holdings.find((h) =>
+                    al.title.toUpperCase().startsWith(h.trading_symbol.toUpperCase()),
+                  );
+                  const cls =
+                    al.severity === "critical"
+                      ? "border-rose-200 bg-rose-50/70 text-rose-950"
+                      : al.severity === "positive"
+                        ? "border-emerald-200 bg-emerald-50/70 text-emerald-950"
+                        : "border-amber-200 bg-amber-50/70 text-amber-950";
+                  return (
+                    <button
+                      key={`${al.category}-${idx}`}
+                      type="button"
+                      disabled={!matchedHolding}
+                      onClick={() =>
+                        matchedHolding && openDossier(matchedHolding.symbol, "outlook")
+                      }
+                      className={`flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-left text-xs transition ${cls} ${
+                        matchedHolding
+                          ? "cursor-pointer hover:shadow-2xs"
+                          : "cursor-default disabled:opacity-100"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold">{al.title}</div>
+                        <div className="mt-0.5 truncate text-[11px] opacity-80">
+                          {al.detail}
+                        </div>
+                      </div>
+                      {matchedHolding && (
+                        <ArrowUpRight size={14} className="mt-0.5 shrink-0 opacity-60" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* ACTIVE HOLDINGS TABLE WITH 1Y OUTLOOK */}
             <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -785,6 +912,17 @@ export default function PersonalAdvisorApp() {
                 <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 py-10 text-center text-sm text-slate-500">
                   No active holdings yet. Click <strong>Sync Groww</strong> above to load your portfolio.
                 </div>
+              ) : filteredHoldings.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 py-10 text-center text-sm text-slate-500">
+                  <p>No holdings match this filter.</p>
+                  <button
+                    type="button"
+                    onClick={() => setHoldingFilter("all")}
+                    className="mt-3 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+                  >
+                    Show all holdings
+                  </button>
+                </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs tabular-nums">
@@ -793,22 +931,56 @@ export default function PersonalAdvisorApp() {
                         <th className="pb-3 pr-3">Stock</th>
                         <th className="pb-3 pr-3">Shares & Avg</th>
                         <th className="pb-3 pr-3">Live Price</th>
-                        <th className="pb-3 pr-3">Value</th>
-                        <th className="pb-3 pr-3">P&L</th>
-                        <th className="pb-3 pr-3">{activeHorizon} Outlook (Worst / Likely / Best)</th>
+                        <th className="pb-3 pr-3">
+                          <button
+                            type="button"
+                            onClick={() => toggleHoldingSort("value")}
+                            className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-slate-700"
+                          >
+                            Value {renderSortIcon("value")}
+                          </button>
+                        </th>
+                        <th className="pb-3 pr-3">
+                          <button
+                            type="button"
+                            onClick={() => toggleHoldingSort("pnl")}
+                            className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-slate-700"
+                          >
+                            P&L {renderSortIcon("pnl")}
+                          </button>
+                        </th>
+                        <th className="pb-3 pr-3">
+                          <button
+                            type="button"
+                            onClick={() => toggleHoldingSort("outlook")}
+                            className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-slate-700"
+                          >
+                            {activeHorizon} Outlook (Worst / Likely / Best){" "}
+                            {renderSortIcon("outlook")}
+                          </button>
+                        </th>
                         <th className="pb-3 pr-3">Tax Status</th>
                         <th className="pb-3 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredHoldings.map((h: RichHolding) => {
+                      {sortedHoldings.map((h: RichHolding) => {
                         const activeRow =
                           h.outlook?.rows?.find((r) => r.key === activeHorizon) ||
                           h.outlook?.rows?.find((r) => r.key === "1Y");
                         return (
                           <tr
                             key={h.symbol}
+                            tabIndex={0}
+                            role="button"
+                            aria-label={`Inspect ${h.trading_symbol} details`}
                             onClick={() => openDossier(h.symbol, "outlook")}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                openDossier(h.symbol, "outlook");
+                              }
+                            }}
                             className="group cursor-pointer transition hover:bg-slate-50"
                           >
                             <td className="py-4 pr-3">
@@ -1003,6 +1175,28 @@ export default function PersonalAdvisorApp() {
           />
         )}
       </main>
+
+      <footer className="mt-8 border-t border-slate-200 bg-white/70">
+        <div className="mx-auto flex max-w-[1320px] flex-wrap items-center justify-between gap-2 px-4 py-4 text-[11px] text-slate-500 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              Local-First · Read-Only Groww
+            </span>
+            <span className="text-slate-300">|</span>
+            <span className="tabular-nums">
+              AI Spend (Month):{" "}
+              <strong className="text-slate-700">
+                ₹{(overview.ai_budget?.monthly_spent_inr ?? 0).toFixed(2)}
+              </strong>{" "}
+              / ₹{(overview.ai_budget?.monthly_limit_inr ?? 0).toFixed(0)}
+            </span>
+          </div>
+          <div>
+            Decision-support only — no orders placed. Tax &amp; charge figures are estimates, not tax or SEBI advice.
+          </div>
+        </div>
+      </footer>
 
       <StockDossierDrawer
         symbol={activeDossierSymbol}

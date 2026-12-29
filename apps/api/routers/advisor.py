@@ -62,8 +62,12 @@ router = APIRouter(prefix="/api/v2", tags=["advisor-v2"])
 
 def _session():
     with Session() as session:
-        yield session
-        session.commit()
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
 
 
 class V2Model(BaseModel):

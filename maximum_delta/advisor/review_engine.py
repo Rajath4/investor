@@ -560,6 +560,7 @@ def build_overview_payload(session) -> dict:
             "capital": state["capital"],
             "cash": state["cash"],
             "invested_value": round(sum(h["market_value"] for h in holdings_rich), 2),
+            "cost_basis": round(sum(h["cost_basis"] for h in holdings_rich), 2),
             "net_contributions": state["net_contributions"],
             "investment_pnl": state["investment_pnl"],
             "realized_pnl": state["realized_pnl"],

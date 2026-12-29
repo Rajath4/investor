@@ -150,15 +150,24 @@ export function MarketFinderView({
       const res = await v2Request<MarketFinderPayload>("market-finder");
       setData(res);
       setError("");
-      if (!challengerSym && res.run?.picks?.["1Y"]?.[0]?.symbol) {
-        setChallengerSym(res.run.picks["1Y"][0].symbol);
-      }
+      setChallengerSym((prev) => prev || res.run?.picks?.["1Y"]?.[0]?.symbol || "");
     } catch (e: any) {
       setError(e.message || "Could not load Market Finder data");
     } finally {
       setLoading(false);
     }
-  }, [challengerSym]);
+  }, []);
+
+  useEffect(() => {
+    if (!initialCompareChallenger) return;
+    setChallengerSym(initialCompareChallenger);
+    setCompareOpen(true);
+    setSimResult(null);
+    setTimeout(
+      () => compareRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }),
+      80,
+    );
+  }, [initialCompareChallenger]);
 
   useEffect(() => {
     loadFinder();
@@ -746,20 +755,32 @@ export function MarketFinderView({
               </button>
               {showMacroSources && (
                 <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                  {run.macro_catalysts.headlines.map((h, hi) => (
-                    <a
-                      key={hi}
-                      href={h.url || "#"}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-700 hover:border-slate-300 hover:bg-white"
-                    >
-                      <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold uppercase text-slate-700">
-                        {h.bucket || "news"}
-                      </span>
-                      <span className="line-clamp-2 leading-snug">{h.title}</span>
-                    </a>
-                  ))}
+                  {run.macro_catalysts.headlines.map((h, hi) =>
+                    h.url && /^https?:\/\//.test(h.url) ? (
+                      <a
+                        key={hi}
+                        href={h.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-700 hover:border-slate-300 hover:bg-white"
+                      >
+                        <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold uppercase text-slate-700">
+                          {h.bucket || "news"}
+                        </span>
+                        <span className="line-clamp-2 leading-snug">{h.title}</span>
+                      </a>
+                    ) : (
+                      <div
+                        key={hi}
+                        className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-700"
+                      >
+                        <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold uppercase text-slate-700">
+                          {h.bucket || "news"}
+                        </span>
+                        <span className="line-clamp-2 leading-snug">{h.title}</span>
+                      </div>
+                    ),
+                  )}
                 </div>
               )}
             </div>
@@ -1279,18 +1300,20 @@ export function MarketFinderView({
                             Risk: {p.key_risk}
                           </div>
                         )}
-                        {p.recent_news?.[0]?.title && p.recent_news[0].url && (
-                          <a
-                            href={p.recent_news[0].url}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="mt-1 block max-w-[210px] truncate text-[10px] text-slate-400 underline hover:text-slate-700"
-                            title={p.recent_news[0].title}
-                          >
-                            {p.recent_news[0].title}
-                          </a>
-                        )}
+                        {p.recent_news?.[0]?.title &&
+                          p.recent_news[0].url &&
+                          /^https?:\/\//.test(p.recent_news[0].url) && (
+                            <a
+                              href={p.recent_news[0].url}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="mt-1 block max-w-[210px] truncate text-[10px] text-slate-400 underline hover:text-slate-700"
+                              title={p.recent_news[0].title}
+                            >
+                              {p.recent_news[0].title}
+                            </a>
+                          )}
                       </td>
                       <td className="py-3 text-right align-top whitespace-nowrap">
                         <button

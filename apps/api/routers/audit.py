@@ -9,8 +9,12 @@ router = APIRouter(prefix="/api", tags=["audit"])
 
 def _session():
     with Session() as session:
-        yield session
-        session.commit()
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
 
 
 @router.get("/lineage/{entity_type}/{entity_id:path}")

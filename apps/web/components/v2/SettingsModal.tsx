@@ -70,6 +70,7 @@ export function SettingsModal({
 
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+  const [msgTone, setMsgTone] = useState<"ok" | "error">("ok");
 
   useEffect(() => {
     if (!open) return;
@@ -89,22 +90,42 @@ export function SettingsModal({
     setThinkingLevel(s.gemini_thinking_level || "off");
     setBudgetUsd(s.monthly_ai_budget_usd);
     setMsg("");
+    setMsgTone("ok");
   }, [open, s]);
 
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
 
   const saveAll = async () => {
+    const numericValues = [
+      Number(focusStocks),
+      Number(hurdlePct),
+      Number(minDeployPct),
+      Number(maxBuyPct),
+      Number(cliffDays),
+      Number(budgetUsd),
+    ];
+    if (numericValues.some((n) => !Number.isFinite(n))) {
+      setMsgTone("error");
+      setMsg("Please enter valid numbers in all fields.");
+      return;
+    }
     setSaving(true);
     setMsg("");
+    setMsgTone("ok");
     try {
       if (growwDailyToken.trim()) {
         await v2Request("api/broker/token", {
@@ -140,9 +161,11 @@ export function SettingsModal({
       setGeminiKey("");
       setGrowwApiKey("");
       setGrowwApiSecret("");
+      setMsgTone("ok");
       setMsg("Settings saved locally!");
       await onSaved();
     } catch (e: any) {
+      setMsgTone("error");
       setMsg(e.message || "Could not save settings");
     } finally {
       setSaving(false);
@@ -355,6 +378,37 @@ export function SettingsModal({
                     />
                   </label>
                 </div>
+
+                {overview.ai_budget && (() => {
+                  const spent = overview.ai_budget.monthly_spent_inr || 0;
+                  const limit = Math.max(0.01, overview.ai_budget.monthly_limit_inr || 1);
+                  const pct = Math.min(100, (spent / limit) * 100);
+                  return (
+                    <div className="mt-3.5 rounded-lg border border-slate-200 bg-white p-3">
+                      <div className="mb-1.5 flex items-center justify-between text-[11px] tabular-nums">
+                        <span className="font-semibold text-slate-600">
+                          Monthly AI Spend
+                        </span>
+                        <span className="font-bold text-slate-900">
+                          ₹{spent.toFixed(2)} / ₹{overview.ai_budget.monthly_limit_inr.toFixed(0)}{" "}
+                          <span className="text-slate-400">({pct.toFixed(0)}%)</span>
+                        </span>
+                      </div>
+                      <div className="h-1.5 overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            pct >= 90
+                              ? "bg-rose-500"
+                              : pct >= 70
+                                ? "bg-amber-500"
+                                : "bg-emerald-600"
+                          }`}
+                          style={{ width: `${Math.max(2, pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           )}
@@ -542,7 +596,13 @@ export function SettingsModal({
         </div>
 
         <div className="flex items-center justify-between rounded-b-2xl border-t border-slate-200 bg-slate-50 px-6 py-3.5">
-          <span className="text-xs font-medium text-emerald-700">{msg}</span>
+          <span
+            className={`text-xs font-medium ${
+              msgTone === "error" ? "text-rose-700" : "text-emerald-700"
+            }`}
+          >
+            {msg}
+          </span>
           <div className="flex gap-2">
             <button
               type="button"

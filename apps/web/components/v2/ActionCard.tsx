@@ -2,12 +2,14 @@
 import { useState } from "react";
 import {
   ArrowRight,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   FileText,
+  RotateCcw,
   ShieldAlert,
   TrendingUp,
   X,
@@ -136,6 +138,7 @@ export function ActionCard({
           {action.action_type === "WAIT_FOR_LTCG" ? (
             <div className="rounded-lg bg-amber-100 px-3 py-1 text-xs font-bold text-amber-950 tabular-nums">
               Tax Saved by Waiting: {formatINR(action.tax_saved_inr)}
+              {action.unlock_date ? ` · Unlocks ${action.unlock_date}` : ""}
             </div>
           ) : (
             <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-bold text-emerald-800 tabular-nums">
@@ -155,11 +158,12 @@ export function ActionCard({
             <button
               type="button"
               onClick={() => onInspectSymbol(action.sell_symbol!)}
-              className="flex items-center justify-between rounded-lg border border-rose-200 bg-white px-3.5 py-2.5 text-left hover:border-rose-400 sm:col-span-5"
+              className="group flex items-center justify-between rounded-lg border border-rose-200 bg-white px-3.5 py-2.5 text-left transition hover:border-rose-400 hover:shadow-2xs sm:col-span-5"
             >
               <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-rose-600">
+                <div className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-rose-600">
                   Step 1 · Sell in Groww
+                  <ArrowUpRight size={12} className="opacity-0 transition group-hover:opacity-100" />
                 </div>
                 <div className="mt-0.5 text-sm font-bold text-slate-900">
                   {action.sell_symbol?.split(":").pop()} · {action.sell_quantity} sh
@@ -182,11 +186,12 @@ export function ActionCard({
             <button
               type="button"
               onClick={() => onInspectSymbol(action.buy_symbol!)}
-              className="flex items-center justify-between rounded-lg border border-emerald-300 bg-white px-3.5 py-2.5 text-left hover:border-emerald-500 sm:col-span-5"
+              className="group flex items-center justify-between rounded-lg border border-emerald-300 bg-white px-3.5 py-2.5 text-left transition hover:border-emerald-500 hover:shadow-2xs sm:col-span-5"
             >
               <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                <div className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
                   Step 2 · Buy in Groww
+                  <ArrowUpRight size={12} className="opacity-0 transition group-hover:opacity-100" />
                 </div>
                 <div className="mt-0.5 text-sm font-bold text-slate-900">
                   {action.buy_symbol?.split(":").pop()} · {action.buy_quantity} sh
@@ -226,6 +231,15 @@ export function ActionCard({
         <p className="mt-3.5 text-sm leading-relaxed text-slate-600">
           {action.why_plain_english}
         </p>
+
+        {respStatus === "skipped" &&
+          (action.user_response?.reason_tag || action.user_response?.note) && (
+            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-700">
+              <strong className="font-semibold">Skip reason:</strong>{" "}
+              {action.user_response.reason_tag?.replaceAll("_", " ")}
+              {action.user_response.note ? ` — "${action.user_response.note}"` : ""}
+            </div>
+          )}
 
         {/* Friction & Action Controls Bar */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
@@ -286,7 +300,7 @@ export function ActionCard({
                     {respStatus === "executed" ? "Done ✓" : "Mark Done on Groww"}
                   </button>
 
-                  {respStatus !== "skipped" && (
+                  {respStatus !== "skipped" ? (
                     <button
                       type="button"
                       disabled={busy}
@@ -294,6 +308,15 @@ export function ActionCard({
                       className="inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
                     >
                       <X size={14} /> Skip
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onRespond(action.id, "pending")}
+                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      <RotateCcw size={13} /> Undo Skip
                     </button>
                   )}
                 </>

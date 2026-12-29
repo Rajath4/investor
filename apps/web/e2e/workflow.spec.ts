@@ -174,8 +174,8 @@ test("v2 4-workspace advisor flow: setup, holdings, review, 3Y math, radar switc
   // Open Layer 3 Stock Dossier Drawer & verify 5-horizon Outlook table
   await page.getByRole("button", { name: "Full AI Analysis" }).first().click();
   await expect(page.getByText("Return Outlook (Worst · Likely · Best Case)")).toBeVisible();
-  await expect(page.getByText("1 month")).toBeVisible();
-  await expect(page.getByText("3 years")).toBeVisible();
+  await expect(page.getByRole("cell", { name: /^1 month/ })).toBeVisible();
+  await expect(page.getByRole("cell", { name: /^3 years/ })).toBeVisible();
   await page.getByRole("button", { name: "Close dossier" }).click();
 
   // 2. Market Finder tab

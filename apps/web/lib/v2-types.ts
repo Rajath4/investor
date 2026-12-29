@@ -851,6 +851,7 @@ export type OverviewPayload = {
     capital: number | null;
     cash: number;
     invested_value: number;
+    cost_basis?: number;
     net_contributions: number;
     investment_pnl: number | null;
     realized_pnl: number;
