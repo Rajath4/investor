@@ -502,7 +502,7 @@ def build_portfolio_action_plan(
                             "conviction": float(best_c_dos.get("conviction", 8.0)),
                             "headline": f"Exit broken thesis in {sym.split(':')[-1]} → Upgrade to {best_c_prof['symbol'].split(':')[-1]}",
                             "why_plain_english": (
-                                f"{sym.split(':')[-1]} shows thesis deterioration ({dos.get('one_line_verdict', 'weakening fundamentals')}). "
+                                f"{sym.split(':')[-1]} shows thesis deterioration ({str(dos.get('one_line_verdict', 'weakening fundamentals')).rstrip('.')}). "
                                 f"Rotating into {best_c_prof['symbol'].split(':')[-1]} (~{comp['challenger_3y_cagr']*100:.1f}%/yr est. return) "
                                 f"projects +₹{max(0, comp['net_3y_advantage_inr']):,.0f} higher {h_label} after-tax wealth."
                             ),
@@ -541,7 +541,7 @@ def build_portfolio_action_plan(
                     "conviction": 8.5,
                     "headline": f"Sell {sym.split(':')[-1]} to protect capital (Thesis Broken)",
                     "why_plain_english": (
-                        f"{dos.get('one_line_verdict') or 'Fundamental & forensic deterioration detected.'} "
+                        f"{str(dos.get('one_line_verdict') or 'Fundamental & forensic deterioration detected').rstrip('.')}. "
                         f"Protecting principal outweighs tax inertia when permanent-loss risk rises over the next {h_label}."
                     ),
                     "comparison": None,

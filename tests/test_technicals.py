@@ -115,3 +115,24 @@ def test_four_pillar_scorecard():
         assert p["label"] in ("Strong", "Solid", "Mixed", "Weak")
     assert pillars["fundamental"]["score"] >= 80
     assert pillars["smart_money"]["score"] >= 80
+
+
+def test_four_pillar_valuation_capped_for_negative_economics():
+    vals = {
+        "roce": -0.076,
+        "roe": -0.10,
+        "eps_growth": 0.45,  # distorted low-base growth
+        "revenue_growth": 0.30,
+        "margin": -0.04,
+        "pe": 38.7,
+        "peg": 0.85,
+        "pb": 2.1,
+    }
+    rdcf = evaluate_reverse_dcf(pe=38.7, observed_growth=0.45)
+    assert rdcf["label"] == "Mispriced Compounder"  # raw RDCF looks cheap
+    forensic = scan_forensics(vals, "Defence")
+    tech = compute_technical_profile(_make_bars([100.0 * (0.998 ** i) for i in range(250)]))
+    pillars = build_four_pillar_scorecard(vals, rdcf, forensic, tech)
+    assert pillars["valuation"]["score"] <= 28.0
+    assert pillars["valuation"]["label"] == "Weak"
+    assert pillars["valuation"]["rdcf_label"] == "Negative Economics — P/E Unreliable"

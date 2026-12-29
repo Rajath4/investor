@@ -35,18 +35,30 @@ export function WealthTaxView({
 
   // Groww CSV Import State
   const [csvText, setCsvText] = useState("");
+  const [csvFileName, setCsvFileName] = useState("");
   const [preview, setPreview] = useState<any | null>(null);
   const [csvMsg, setCsvMsg] = useState("");
   const [csvBusy, setCsvBusy] = useState(false);
 
   // Manual Entry State
   const [txOpen, setTxOpen] = useState(false);
+  const [txType, setTxType] = useState<
+    "contribution" | "withdrawal" | "buy" | "sell" | "dividend"
+  >("contribution");
   const [txBusy, setTxBusy] = useState(false);
   const [txMsg, setTxMsg] = useState("");
+
+  const stcgHoldings = (overview.portfolio.holdings || []).filter(
+    (h) =>
+      (h.ltcg?.nearest_days_to_ltcg != null &&
+        h.ltcg.nearest_days_to_ltcg > 0) ||
+      (h.ltcg?.ltcg_share != null && h.ltcg.ltcg_share < 1),
+  );
 
   const onCsvFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
+    setCsvFileName(f.name);
     setCsvText(await f.text());
     setPreview(null);
     setCsvMsg("");
@@ -81,6 +93,7 @@ export function WealthTaxView({
       );
       setPreview(null);
       setCsvText("");
+      setCsvFileName("");
       await onRefresh();
     } catch (e: any) {
       setCsvMsg(e.message || "CSV import failed");
@@ -186,63 +199,94 @@ export function WealthTaxView({
           </div>
         </div>
 
-        {(upcomingLtcg.length > 0 || harvestLots.length > 0) && (
-          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
-            {upcomingLtcg.length > 0 && (
-              <div className="rounded-xl border border-slate-200 p-4">
-                <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                  <Clock size={14} className="text-amber-600" />
-                  Turning LTCG Within 60 Days
-                </div>
-                <ul className="space-y-2 text-xs tabular-nums">
-                  {upcomingLtcg.slice(0, 6).map((u: any, i: number) => (
-                    <li
-                      key={i}
-                      onClick={() => onInspectSymbol(u.symbol)}
-                      className="flex cursor-pointer items-center justify-between rounded-lg bg-slate-50 px-3 py-2 hover:bg-slate-100"
-                    >
-                      <span>
-                        <strong>{u.symbol.split(":").pop()}</strong> · {u.quantity} sh ·{" "}
-                        <span className="font-semibold text-amber-700">
-                          {u.days_to_ltcg}d left
+        <div
+          className={`mt-5 grid grid-cols-1 gap-4 ${
+            harvestLots.length > 0 ? "md:grid-cols-2" : ""
+          }`}
+        >
+          <div className="rounded-xl border border-slate-200 p-4">
+            <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-slate-800">
+              <Clock size={14} className="text-amber-600" />
+              LTCG Holding-Period Countdown
+            </div>
+            {upcomingLtcg.length > 0 ? (
+              <ul className="space-y-2 text-xs tabular-nums">
+                {upcomingLtcg.slice(0, 6).map((u: any, i: number) => (
+                  <li
+                    key={i}
+                    onClick={() => onInspectSymbol(u.symbol)}
+                    className="flex cursor-pointer items-center justify-between rounded-lg bg-slate-50 px-3 py-2 hover:bg-slate-100"
+                  >
+                    <span>
+                      <strong>{u.symbol.split(":").pop()}</strong> · {u.quantity} sh ·{" "}
+                      <span className="font-semibold text-amber-700">
+                        {u.days_to_ltcg}d left
+                      </span>
+                    </span>
+                    <span className="font-bold text-emerald-700">
+                      Saves {formatINR(u.tax_savings_if_wait)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : stcgHoldings.length > 0 ? (
+              <ul className="space-y-2 text-xs tabular-nums">
+                {stcgHoldings.map((h) => (
+                  <li
+                    key={h.symbol}
+                    onClick={() => onInspectSymbol(h.symbol)}
+                    className="flex cursor-pointer items-center justify-between rounded-lg bg-slate-50 px-3 py-2 hover:bg-slate-100"
+                  >
+                    <span>
+                      <strong>{h.trading_symbol}</strong> · {h.ltcg.badge}
+                      {h.ltcg.nearest_days_to_ltcg != null &&
+                      h.ltcg.nearest_days_to_ltcg > 0 ? (
+                        <span className="ml-1.5 font-semibold text-amber-700">
+                          {h.ltcg.nearest_days_to_ltcg}d to LTCG
                         </span>
-                      </span>
-                      <span className="font-bold text-emerald-700">
-                        Saves {formatINR(u.tax_savings_if_wait)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {harvestLots.length > 0 && (
-              <div className="rounded-xl border border-slate-200 p-4">
-                <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                  <Scissors size={14} className="text-rose-600" />
-                  Unrealized Loss Lots (Tax Harvest)
-                </div>
-                <ul className="space-y-2 text-xs tabular-nums">
-                  {harvestLots.slice(0, 6).map((h: any, i: number) => (
-                    <li
-                      key={i}
-                      onClick={() => onInspectSymbol(h.symbol)}
-                      className="flex cursor-pointer items-center justify-between rounded-lg bg-slate-50 px-3 py-2 hover:bg-slate-100"
-                    >
-                      <span>
-                        <strong>{h.symbol.split(":").pop()}</strong> ({h.term.toUpperCase()})
-                      </span>
-                      <span className="font-semibold text-rose-600">
-                        {formatINR(h.unrealized_gain)} (Shield{" "}
-                        {formatINR(h.tax_shield_estimate)})
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+                      ) : null}
+                    </span>
+                    <span className="font-semibold text-slate-600">
+                      {h.ltcg.tax_savings_if_wait_inr > 0
+                        ? `Saves ${formatINR(h.ltcg.tax_savings_if_wait_inr)}`
+                        : `${Math.round((h.ltcg.ltcg_share || 0) * 100)}% LTCG`}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-xs text-slate-600">
+                All profitable lots are already LTCG-qualified (or no active holdings yet).
+              </p>
             )}
           </div>
-        )}
+
+          {harvestLots.length > 0 && (
+            <div className="rounded-xl border border-slate-200 p-4">
+              <div className="mb-2.5 flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <Scissors size={14} className="text-rose-600" />
+                Unrealized Loss Lots (Tax Harvest)
+              </div>
+              <ul className="space-y-2 text-xs tabular-nums">
+                {harvestLots.slice(0, 6).map((h: any, i: number) => (
+                  <li
+                    key={i}
+                    onClick={() => onInspectSymbol(h.symbol)}
+                    className="flex cursor-pointer items-center justify-between rounded-lg bg-slate-50 px-3 py-2 hover:bg-slate-100"
+                  >
+                    <span>
+                      <strong>{h.symbol.split(":").pop()}</strong> ({h.term.toUpperCase()})
+                    </span>
+                    <span className="font-semibold text-rose-600">
+                      {formatINR(h.unrealized_gain)} (Shield{" "}
+                      {formatINR(h.tax_shield_estimate)})
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
       </section>
 
       {/* BENCHMARKS: ONLY SHOWN WHEN MATCHING VALUATION HISTORY EXISTS */}
@@ -296,12 +340,21 @@ export function WealthTaxView({
           <p className="mb-3 text-xs text-slate-500">
             Upload your Groww Tradebook or Holdings CSV so every lot has its exact historical purchase date for accurate LTCG/STCG taxes.
           </p>
-          <input
-            type="file"
-            accept=".csv,text/csv"
-            onChange={onCsvFile}
-            className="mb-3 block text-xs text-slate-600"
-          />
+          <div className="mb-3 flex flex-wrap items-center gap-2.5">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50">
+              <UploadCloud size={14} className="text-emerald-600" />
+              <span>{csvFileName ? "Change CSV File" : "Choose CSV File"}</span>
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                onChange={onCsvFile}
+                className="hidden"
+              />
+            </label>
+            <span className="max-w-[220px] truncate text-xs text-slate-500">
+              {csvFileName || "No file selected"}
+            </span>
+          </div>
           <div className="flex gap-2">
             <button
               type="button"
@@ -348,7 +401,18 @@ export function WealthTaxView({
                 Type
                 <select
                   name="type"
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                  value={txType}
+                  onChange={(e) =>
+                    setTxType(
+                      e.target.value as
+                        | "contribution"
+                        | "withdrawal"
+                        | "buy"
+                        | "sell"
+                        | "dividend",
+                    )
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-900"
                 >
                   <option value="contribution">Add Cash</option>
                   <option value="withdrawal">Withdraw Cash</option>
@@ -368,50 +432,87 @@ export function WealthTaxView({
                     .toISOString()
                     .slice(0, 16)}
                   required
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-900"
                 />
               </label>
-              <label className="font-medium text-slate-600">
-                Cash Amount (₹)
-                <input
-                  name="amount"
-                  type="number"
-                  min="0"
-                  step="any"
-                  defaultValue="0"
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
-                />
-              </label>
-              <label className="font-medium text-slate-600">
-                Symbol (for buy/sell)
-                <input
-                  name="symbol"
-                  placeholder="e.g. TRENT"
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
-                />
-              </label>
-              <label className="font-medium text-slate-600">
-                Quantity
-                <input
-                  name="quantity"
-                  type="number"
-                  min="0"
-                  step="any"
-                  defaultValue="0"
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
-                />
-              </label>
-              <label className="font-medium text-slate-600">
-                Price (₹)
-                <input
-                  name="price"
-                  type="number"
-                  min="0"
-                  step="any"
-                  defaultValue="0"
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
-                />
-              </label>
+
+              {(txType === "contribution" ||
+                txType === "withdrawal" ||
+                txType === "dividend") && (
+                <label
+                  className={`font-medium text-slate-600 ${
+                    txType === "dividend" ? "" : "col-span-2"
+                  }`}
+                >
+                  Cash Amount (₹)
+                  <input
+                    name="amount"
+                    type="number"
+                    min="0"
+                    step="any"
+                    defaultValue="0"
+                    required
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-900 tabular-nums"
+                  />
+                </label>
+              )}
+
+              {(txType === "buy" || txType === "sell" || txType === "dividend") && (
+                <label
+                  className={`font-medium text-slate-600 ${
+                    txType === "buy" || txType === "sell" ? "col-span-2" : ""
+                  }`}
+                >
+                  Symbol
+                  <input
+                    name="symbol"
+                    placeholder="e.g. TRENT"
+                    required
+                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-900"
+                  />
+                </label>
+              )}
+
+              {(txType === "buy" || txType === "sell") && (
+                <>
+                  <label className="font-medium text-slate-600">
+                    Quantity
+                    <input
+                      name="quantity"
+                      type="number"
+                      min="0"
+                      step="any"
+                      defaultValue="0"
+                      required
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-900 tabular-nums"
+                    />
+                  </label>
+                  <label className="font-medium text-slate-600">
+                    Price (₹)
+                    <input
+                      name="price"
+                      type="number"
+                      min="0"
+                      step="any"
+                      defaultValue="0"
+                      required
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-900 tabular-nums"
+                    />
+                  </label>
+                  <label className="col-span-2 font-medium text-slate-600">
+                    Brokerage / Fee (₹)
+                    <input
+                      name="fee"
+                      type="number"
+                      min="0"
+                      step="any"
+                      defaultValue="0"
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-slate-900 tabular-nums"
+                    />
+                  </label>
+                </>
+              )}
+
               <button
                 type="submit"
                 disabled={txBusy}

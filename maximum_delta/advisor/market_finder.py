@@ -951,18 +951,40 @@ def build_swap_report(
                 if not c_row:
                     continue
                 proceeds = max(0.0, value - tax - sell_ch)
-                buy_ch = trade_charges("buy", proceeds, adv=c.get("avg_traded_value") or None)["total"]
-                friction = tax + sell_ch + buy_ch
-                deployable = max(0.0, value - friction)
                 c_price = float(c.get("price") or 0.0)
+                est_buy_ch = trade_charges("buy", proceeds, adv=c.get("avg_traded_value") or None)["total"]
+                deployable = max(0.0, value - (tax + sell_ch + est_buy_ch))
                 buy_qty = math.floor(deployable / c_price) if c_price > 0 else 0
-                buy_notional = round(buy_qty * c_price, 0)
+                buy_notional = buy_qty * c_price if buy_qty > 0 else 0.0
+                buy_ch = (
+                    trade_charges("buy", buy_notional, adv=c.get("avg_traded_value") or None)["total"]
+                    if buy_notional > 0
+                    else 0.0
+                )
+                friction = tax + sell_ch + buy_ch
+                deployable_after_actual = max(0.0, value - friction)
+                if buy_qty > 0 and buy_notional > deployable_after_actual:
+                    buy_qty = math.floor(deployable_after_actual / c_price) if c_price > 0 else 0
+                    buy_notional = buy_qty * c_price if buy_qty > 0 else 0.0
+                    buy_ch = (
+                        trade_charges("buy", buy_notional, adv=c.get("avg_traded_value") or None)["total"]
+                        if buy_notional > 0
+                        else 0.0
+                    )
+                    friction = tax + sell_ch + buy_ch
+                    deployable_after_actual = max(0.0, value - friction)
+                residual_cash = max(0.0, deployable_after_actual - buy_notional)
                 tau_cand, cand_tax_label = _exit_tax_rate_for_new(
                     bool(c.get("equity_tax_qualified", True)), cal_days / 365.0, cfg
                 )
-                swap_gross = deployable * (1.0 + c_row["base"])
-                swap_gain = max(0.0, swap_gross - deployable)
-                swap_net = swap_gross - tau_cand * swap_gain
+                if buy_qty > 0:
+                    swap_equity_gross = buy_notional * (1.0 + c_row["base"])
+                    swap_gain = max(0.0, swap_equity_gross - buy_notional)
+                    swap_equity_net = swap_equity_gross - tau_cand * swap_gain
+                else:
+                    swap_equity_net = 0.0
+                residual_net = residual_cash * ((1.0 + 0.035) ** years)
+                swap_net = swap_equity_net + residual_net
                 net_edge = swap_net - keep_net
                 ai_v = c.get("ai_verdict")
                 ai_tier = {"Top Buy": 3, "Strong Buy": 2, "Watch": 0, "Avoid Trap": -1}.get(ai_v, 1)
@@ -977,7 +999,7 @@ def build_swap_report(
                         "prob_beat": round(probability_beats(c_row, hold_row), 3),
                         "exit_tax_type": cand_tax_label,
                         "buy_qty": buy_qty,
-                        "buy_notional_inr": buy_notional,
+                        "buy_notional_inr": round(buy_notional, 0),
                         "keep_terminal_inr": round(keep_net, 0),
                         "swap_terminal_inr": round(swap_net, 0),
                         "ai_verdict": ai_v,

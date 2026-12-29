@@ -77,6 +77,15 @@ const REJECTION_LABELS: Record<string, string> = {
   error: "Fetch error",
 };
 
+function formatAuditTarget(target: string | null | undefined): string {
+  if (!target) return "—";
+  if (target === "portfolio") return "Portfolio Review";
+  if (target === "chat") return "Advisor Chat";
+  if (target.startsWith("market_")) return `Market Scan (${target.slice(7)})`;
+  if (target.includes(":")) return target.split(":").pop() || target;
+  return target;
+}
+
 function stepBadge(status: DecisionStep["status"]) {
   if (status === "pass")
     return {
@@ -329,9 +338,9 @@ export function DecisionTrailView({
       )}
 
       {loading && !data ? (
-        <div className="space-y-3">
-          <div className="h-28 animate-pulse rounded-2xl bg-slate-200/70" />
-          <div className="h-56 animate-pulse rounded-2xl bg-slate-200/70" />
+        <div className="flex items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-5 py-4 text-xs font-medium text-slate-600 shadow-sm">
+          <RefreshCw size={14} className="animate-spin text-emerald-600" />
+          <span>Loading decision trail &amp; agent telemetry...</span>
         </div>
       ) : (
         data && (
@@ -709,9 +718,9 @@ export function DecisionTrailView({
                             ["2. Liquid & Valid", ft?.passed_liquidity_gate ?? 0, "≥120d & ADV floor", "deterministic"],
                             ["3. Shortlisted", ft?.shortlist_total ?? 0, "Momentum & trend", "deterministic"],
                             [
-                              "4. Fundamentals",
-                              ft?.fundamentals_ok || ft?.fundamentals_attempted || 0,
-                              "Screener + DCF",
+                              "4. Fundamentals OK",
+                              ft?.fundamentals_ok ?? 0,
+                              `${ft?.fundamentals_ok ?? 0} / ${ft?.fundamentals_attempted ?? 0} fetched (rest price-only)`,
                               "deterministic",
                             ],
                             [
@@ -1233,9 +1242,11 @@ export function DecisionTrailView({
                                           }
                                           compact
                                         />
-                                        <span className="text-[10px] font-medium text-slate-500">
-                                          {step.engine}
-                                        </span>
+                                        {step.engine && step.engine !== step.role && (
+                                          <span className="text-[10px] font-medium text-slate-500">
+                                            {step.engine}
+                                          </span>
+                                        )}
                                       </span>
                                     </div>
                                     {step.mandate && (
@@ -1374,7 +1385,7 @@ export function DecisionTrailView({
                             <tr key={row.task}>
                               <td className="py-2.5 font-bold text-slate-900">
                                 {row.agent}
-                                {row.roles_played && row.roles_played.length > 1 ? (
+                                {row.roles_played && row.roles_played.length > 0 && (
                                   <div className="mt-1 flex flex-wrap gap-1">
                                     {row.roles_played.map((rp) => (
                                       <span
@@ -1384,10 +1395,6 @@ export function DecisionTrailView({
                                         {rp}
                                       </span>
                                     ))}
-                                  </div>
-                                ) : (
-                                  <div className="text-[10px] font-normal text-slate-400">
-                                    {row.task}
                                   </div>
                                 )}
                               </td>
@@ -1477,7 +1484,7 @@ export function DecisionTrailView({
                                 )}
                               </td>
                               <td className="py-2 text-slate-600">
-                                {r.target || "—"}
+                                {formatAuditTarget(r.target)}
                               </td>
                               <td className="py-2">
                                 <span className="font-medium text-slate-900">{r.model}</span>
@@ -1492,7 +1499,7 @@ export function DecisionTrailView({
                               </td>
                               <td className="py-2 text-slate-500">{r.thinking_level}</td>
                               <td className="py-2 text-right text-slate-600">
-                                {r.input_tokens}/{r.output_tokens}
+                                {r.input_tokens.toLocaleString()} / {r.output_tokens.toLocaleString()}
                               </td>
                               <td className="py-2 text-right">
                                 {r.latency_sec.toFixed(2)}s

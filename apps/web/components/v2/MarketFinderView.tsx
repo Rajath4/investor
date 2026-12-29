@@ -277,10 +277,16 @@ export function MarketFinderView({
 
   const baseChoices =
     data?.run?.picks?.[horizon]?.length
-      ? data.run.picks[horizon].map((p) => ({
-          symbol: p.symbol,
-          label: `${p.trading_symbol} — ${p.company_name}`,
-        }))
+      ? [...data.run.picks[horizon]]
+          .sort((a, b) => {
+            const aTrap = a.ai_verdict === "Avoid Trap" ? 1 : 0;
+            const bTrap = b.ai_verdict === "Avoid Trap" ? 1 : 0;
+            return aTrap - bTrap;
+          })
+          .map((p) => ({
+            symbol: p.symbol,
+            label: `${p.trading_symbol} — ${p.company_name}${p.ai_verdict === "Avoid Trap" ? " [Avoid Trap]" : ""}`,
+          }))
       : overview.radar.map((c) => ({
           symbol: c.symbol,
           label: `${c.trading_symbol} — ${c.company_name}`,
@@ -333,7 +339,8 @@ export function MarketFinderView({
   const filteredPicks = picks.filter((p) => {
     if (ideaFilter === "stocks") return p.instrument_type !== "etf";
     if (ideaFilter === "etfs") return p.instrument_type === "etf";
-    if (ideaFilter === "clean") return p.forensic.badge === "Clean";
+    if (ideaFilter === "clean")
+      return p.forensic.badge === "Clean" && p.ai_verdict !== "Avoid Trap";
     return true;
   });
   const heldSet = new Set(holdings.map((h) => h.symbol));
@@ -1110,7 +1117,7 @@ export function MarketFinderView({
                     <th className="pb-2.5 pr-2 text-right">Worst</th>
                     <th className="pb-2.5 pr-2 text-right">Likely</th>
                     <th className="pb-2.5 pr-2 text-right">Best</th>
-                    <th className="pb-2.5 pr-2 text-right">Win</th>
+                    <th className="pb-2.5 pr-5 text-right">Win</th>
                     <th className="pb-2.5 pr-2">Quality & Risk</th>
                     <th className="pb-2.5 pr-2">AI Thesis / Why</th>
                     <th className="pb-2.5 text-right">Action</th>
@@ -1173,7 +1180,7 @@ export function MarketFinderView({
                       <td className="py-3 pr-2 text-right align-top font-semibold text-emerald-700 whitespace-nowrap">
                         {formatPct(p.horizon_bull, true, 0)}
                       </td>
-                      <td className="py-3 pr-2 text-right align-top whitespace-nowrap">
+                      <td className="py-3 pr-5 text-right align-top whitespace-nowrap">
                         <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-800">
                           {Math.round(p.prob_gain * 100)}%
                         </span>

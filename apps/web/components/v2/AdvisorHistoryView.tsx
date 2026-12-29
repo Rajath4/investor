@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -13,6 +13,7 @@ import {
   GeminiModelOptGroups,
   THINKING_LEVEL_OPTIONS,
 } from "./GeminiModelOptions";
+import { EngineModeBadge } from "./EngineModeBadge";
 import {
   formatINR,
   formatPct,
@@ -37,6 +38,8 @@ type ChatTurn = {
   thinking_level?: string;
   mode?: string;
   cost_inr?: number;
+  fallback_used?: boolean;
+  fallback_reason?: string | null;
   timestamp?: string;
 };
 
@@ -101,12 +104,18 @@ export function AdvisorHistoryView({
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState("");
+  const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     v2Request<{ turns: ChatTurn[] }>("chat/history")
       .then((r) => setTurns(r.turns || []))
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (turns.length === 0 && !asking) return;
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [turns.length, asking]);
 
   const submitQuestion = async (qText: string) => {
     const cleaned = qText.trim();
@@ -149,8 +158,19 @@ export function AdvisorHistoryView({
     `Compare MON100 and GOLDBEES against my portfolio for ${horizonLabel} returns.`,
   ];
 
+  const dedupedReviews = overview.review_history.filter((r, idx, arr) => {
+    if (idx === 0) return true;
+    const prev = arr[idx - 1];
+    return !(
+      prev.verdict_code === r.verdict_code &&
+      prev.headline === r.headline &&
+      prev.actions_count === r.actions_count &&
+      prev.executive_letter === r.executive_letter
+    );
+  });
+
   const showSideColumn =
-    overview.review_history.length > 0 || overview.hindsight.length > 0;
+    dedupedReviews.length > 0 || overview.hindsight.length > 0;
 
   return (
     <div
@@ -215,18 +235,36 @@ export function AdvisorHistoryView({
 
               <div className="rounded-2xl rounded-tl-sm border border-slate-200 bg-slate-50 p-4 text-xs leading-relaxed text-slate-800">
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  <span>Advisor</span>
-                  {t.model_used && (
-                    <span className="rounded bg-slate-200/70 px-1.5 py-0.5 font-semibold normal-case text-slate-600 tabular-nums">
-                      {t.model_used}
-                      {t.thinking_level && t.thinking_level !== "off"
-                        ? ` · ${t.thinking_level} thinking`
-                        : ""}
-                      {t.cost_inr != null && t.cost_inr > 0
-                        ? ` · ₹${t.cost_inr.toFixed(2)}`
-                        : ""}
+                  <span className="inline-flex flex-wrap items-center gap-1.5 normal-case">
+                    <span className="font-bold uppercase tracking-wider text-slate-600">
+                      Portfolio Q&amp;A Advisor
                     </span>
-                  )}
+                    <EngineModeBadge
+                      mode={t.mode === "local" ? "deterministic" : "ai"}
+                      compact
+                    />
+                  </span>
+                  <span className="inline-flex flex-wrap items-center gap-1.5">
+                    {t.fallback_used && (
+                      <span
+                        title={t.fallback_reason || "Fallback model used"}
+                        className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold normal-case text-amber-800"
+                      >
+                        Fallback used
+                      </span>
+                    )}
+                    {t.model_used && (
+                      <span className="rounded bg-slate-200/70 px-1.5 py-0.5 font-semibold normal-case text-slate-600 tabular-nums">
+                        {t.model_used}
+                        {t.thinking_level && t.thinking_level !== "off"
+                          ? ` · ${t.thinking_level} thinking`
+                          : ""}
+                        {t.cost_inr != null && t.cost_inr > 0
+                          ? ` · ₹${t.cost_inr.toFixed(2)}`
+                          : ""}
+                      </span>
+                    )}
+                  </span>
                 </div>
 
                 <FormattedAnswer text={t.answer} />
@@ -293,6 +331,7 @@ export function AdvisorHistoryView({
               <span>{error}</span>
             </div>
           )}
+          <div ref={endRef} />
         </div>
 
         <form
@@ -355,16 +394,16 @@ export function AdvisorHistoryView({
       {/* SIDE COLUMN: ONLY SHOWN WHEN HISTORY EXISTS */}
       {showSideColumn && (
         <div className="space-y-6 lg:col-span-5">
-          {overview.review_history.length > 0 && (
+          {dedupedReviews.length > 0 && (
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
               <div className="mb-3 flex items-center gap-2">
                 <History size={16} className="text-slate-600" />
                 <h2 className="text-sm font-bold text-slate-900">
-                  Past Reviews ({overview.review_history.length})
+                  Past Reviews ({dedupedReviews.length})
                 </h2>
               </div>
               <div className="max-h-[320px] space-y-3 overflow-y-auto pr-1">
-                {overview.review_history.map((r) => (
+                {dedupedReviews.map((r) => (
                   <div
                     key={r.id}
                     className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs"

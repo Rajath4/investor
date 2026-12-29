@@ -412,6 +412,9 @@ def build_four_pillar_scorecard(vals: dict, rdcf: dict, forensic: dict, tech: di
     f_score = round(max(5.0, min(100.0, f_pts)), 1)
 
     # 3. Valuation
+    roce = vals.get("roce")
+    margin = vals.get("margin")
+    has_negative_economics = (roce is not None and roce < 0) or (margin is not None and margin < 0)
     lbl = rdcf.get("label") or ""
     if lbl == "Index / Commodity ETF":
         v_score = 70.0
@@ -431,6 +434,10 @@ def build_four_pillar_scorecard(vals: dict, rdcf: dict, forensic: dict, tech: di
             v_score = min(100.0, v_score + 8.0)
         elif peg >= 3.5:
             v_score = max(10.0, v_score - 10.0)
+    rdcf_display_label = rdcf.get("label")
+    if has_negative_economics and lbl != "Index / Commodity ETF":
+        v_score = min(v_score, 28.0)
+        rdcf_display_label = "Negative Economics — P/E Unreliable"
     v_score = round(v_score, 1)
 
     # 4. Smart Money & Hygiene
@@ -488,7 +495,7 @@ def build_four_pillar_scorecard(vals: dict, rdcf: dict, forensic: dict, tech: di
             "pe": rdcf.get("pe"),
             "peg": vals.get("peg"),
             "pb": vals.get("pb"),
-            "rdcf_label": rdcf.get("label"),
+            "rdcf_label": rdcf_display_label,
             "growth_edge": rdcf.get("growth_edge"),
         },
         "smart_money": {

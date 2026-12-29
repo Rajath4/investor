@@ -335,17 +335,17 @@ export default function PersonalAdvisorApp() {
 
           <div className="flex items-center gap-2">
             <label
-              className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 sm:inline-flex"
+              className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 sm:inline-flex"
               title="Active calculation window (updates actions, taxes, outlooks & Market Finder instantly)"
             >
               <span
-                className={`h-2 w-2 rounded-full ${
+                className={`h-2 w-2 shrink-0 rounded-full ${
                   overview.credentials.groww_ready
                     ? "bg-emerald-500"
                     : "bg-amber-400"
                 }`}
               />
-              <CalendarClock size={13} className="text-slate-400" />
+              <CalendarClock size={13} className="shrink-0 text-slate-400" />
               <select
                 aria-label="Calculation Window"
                 value={activeHorizon}
@@ -353,14 +353,14 @@ export default function PersonalAdvisorApp() {
                 onChange={(e) =>
                   handleHorizonChange(e.target.value as HorizonWindow)
                 }
-                className="cursor-pointer bg-transparent text-xs font-bold text-slate-900 focus:outline-none disabled:opacity-60"
+                className="cursor-pointer bg-transparent pr-0.5 text-xs font-bold text-slate-900 focus:outline-none disabled:opacity-60"
               >
                 <option value="3M">3M</option>
                 <option value="6M">6M</option>
                 <option value="1Y">1Y</option>
                 <option value="3Y">3Y</option>
               </select>
-              <span className="text-slate-300">·</span>
+              <span className="text-slate-300">|</span>
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
@@ -584,8 +584,8 @@ export default function PersonalAdvisorApp() {
                 </div>
               ) : (
                 <div>
-                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
-                    <div className="max-w-4xl">
+                  <div className="border-b border-slate-100 pb-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-bold text-white">
                           <Sparkles size={12} className="text-emerald-400" />
@@ -609,7 +609,32 @@ export default function PersonalAdvisorApp() {
                           </span>
                         )}
                       </div>
-                      <h2 className="mt-2.5 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setTab("audit")}
+                          className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-700"
+                        >
+                          Inspect Decision Trail
+                          <ArrowUpRight size={12} />
+                        </button>
+                        {overview.schedule.is_due && (
+                          <button
+                            type="button"
+                            disabled={liveJob.active}
+                            onClick={() =>
+                              handleRunReview(overview.credentials.groww_ready, "scheduled")
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
+                          >
+                            <RefreshCw size={13} /> Scheduled Review Due
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5 max-w-4xl">
+                      <h2 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
                         {rev.actions.length === 0
                           ? "Hold All Positions — No Trades Needed"
                           : rev.cio?.headline ||
@@ -643,29 +668,8 @@ export default function PersonalAdvisorApp() {
                             {lbl}
                           </span>
                         ))}
-                        <button
-                          type="button"
-                          onClick={() => setTab("audit")}
-                          className="ml-1 inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 font-bold text-white hover:bg-indigo-700"
-                        >
-                          Inspect Decision Trail
-                          <ArrowUpRight size={10} />
-                        </button>
                       </div>
                     </div>
-
-                    {overview.schedule.is_due && (
-                      <button
-                        type="button"
-                        disabled={liveJob.active}
-                        onClick={() =>
-                          handleRunReview(overview.credentials.groww_ready, "scheduled")
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400"
-                      >
-                        <RefreshCw size={13} /> Scheduled Review Due
-                      </button>
-                    )}
                   </div>
 
                   {anyMarkedExecutedPendingVerify && (

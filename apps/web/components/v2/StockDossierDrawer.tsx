@@ -725,9 +725,25 @@ export function StockDossierDrawer({
                             What Growth Is Priced In (Reverse-DCF)
                             <EngineModeBadge mode="deterministic" compact />
                           </span>
-                          <span className="rounded-md bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-800">
-                            {prof.reverse_dcf.label}
-                          </span>
+                          {(() => {
+                            const rdcfLabel =
+                              prof.pillars?.valuation?.rdcf_label ||
+                              prof.reverse_dcf.label;
+                            const isNegEcon = rdcfLabel.startsWith(
+                              "Negative Economics",
+                            );
+                            return (
+                              <span
+                                className={`rounded-md px-2.5 py-0.5 text-xs font-bold ${
+                                  isNegEcon
+                                    ? "bg-rose-100 text-rose-800"
+                                    : "bg-slate-100 text-slate-800"
+                                }`}
+                              >
+                                {rdcfLabel}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <p className="text-xs leading-relaxed text-slate-600">
                           {prof.reverse_dcf.summary}

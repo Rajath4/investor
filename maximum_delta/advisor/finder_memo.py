@@ -121,7 +121,7 @@ def make_memo_fn(
             "1) Evaluate `india_macro_policy_trade_news` (Indian govt policies like PLI/budget/defence/infra capex, "
             "trade deals/FTAs/tariffs, RBI interest rates, FII/DII flows) and extract 2-4 crisp `macro_tailwinds` bullets "
             "plus top 3-5 `beneficiary_sectors`.\n"
-            f"2) Critically vet every stock/ETF in `focus_horizon_candidates` for the **{focus}** timeframe combining "
+            f"2) Critically vet EVERY single stock/ETF in `focus_horizon_candidates` (do NOT skip any row — return exactly one `VettedPick` entry per candidate) for the **{focus}** timeframe combining "
             "4 pillars: Technical & Trend (`stage`, `rsi14`, `macd_state`, `entry_timing`, `up_down_vol_ratio_20d`, `trailing_stop_atr`), "
             "Fundamentals (`roce`, `growth_yoy`, `margin_delta_yoy`), Valuation (`pe`, `peg`, `valuation`), Smart Money (`inst_delta_qoq`, forensic hygiene), "
             "AND company news (`recent_news`, `catalyst_tags`: order wins, contracts, approvals, capex, regulatory/SEBI risks). "
